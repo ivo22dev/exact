@@ -62,7 +62,8 @@ export function androidLocaleFilterArgs(manifest, reach) {
   return filters.length ? [`-PlocaleFilters=${filters.join(',')}`] : [];
 }
 export const androidSdk = (env = process.env) => env.ANDROID_HOME ?? env.ANDROID_SDK_ROOT
-  ?? resolve(homedir(), process.platform === 'darwin' ? 'Library/Android/sdk' : 'Android/Sdk');
+  ?? (process.platform === 'win32' && env.LOCALAPPDATA ? resolve(env.LOCALAPPDATA, 'Android/Sdk') : null)
+  ?? resolve(homedir(), process.platform === 'darwin' ? 'Library/Android/sdk' : process.platform === 'win32' ? 'AppData/Local/Android/Sdk' : 'Android/Sdk');
 
 /** The environment `androidBuild` needs: the NDK's clang as the target's linker and C compiler, the compiler at `API`
  * and the linker at `linkApi`. On a Windows host the NDK's prebuilt folder is `windows-x86_64`, its compilers are

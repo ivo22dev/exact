@@ -54,7 +54,7 @@ const CHECKPOINT_BYTES = 16 * 1024 * 1024, CHECKPOINTS = 8;
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 // (What a build in `dist` keeps beside it, `dist.gen` and the rest, is no source: beside.mjs.)
-const skipped = new RegExp(String.raw`(^|\/)(target|dist|${besidePattern()}|node_modules|conformance)(\/|$)|(^|\/)\.|\.md$`);
+const skipped = new RegExp(String.raw`(^|[\\/])(target|dist|${besidePattern()}|dist-windows|node_modules|conformance)([\\/]|$)|(^|[\\/])\.|\.md$`);
 // Input rules and manifest paths use `/`, while fs.watch reports native separators.
 const watch = (path, options, notify) => fsWatch(path, options, (event, name) => notify(event, name == null ? name : name.replaceAll(sep, '/')));
 const backendFile = (name) => /^\.exact(?:\/backend-origin)?$/.test(name);
@@ -161,6 +161,7 @@ function build(app, dist, keep = () => false, compiler = null, superseded = null
     // outlive a stopped leader for a moment, holding Cargo's lock): waited
     // for, 5 s at most before they are killed.
     const groupGone = (then, until = Date.now() + 5000) => {
+      if (process.platform === 'win32') { clearTimeout(child.escalate); return then(); }
       try { process.kill(-child.pid, 0); } catch (e) { if (e.code === 'ESRCH') { clearTimeout(child.escalate); return then(); } }
       if (Date.now() > until) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }
       setTimeout(() => groupGone(then, until), 20);
@@ -887,7 +888,7 @@ export async function devJs({ app, dist, port, host, origins, gate, lan, allowHo
       if (packages.has(dir) || !existsSync(dir)) continue;
       packages.add(dir);
       // TypeScript discovers sources within these trees.
-      watchers.push(watch(dir, { recursive: true }, changed(dir, /(^|\/)node_modules(\/|$)/, false)));
+      watchers.push(watch(dir, { recursive: true }, changed(dir, /(^|[\\/])node_modules([\\/]|$)/, false)));
     }
     // Group the Contract compiler's reads and install links by their parent.
     // Watching the named entries also catches replacements and missing imports.
