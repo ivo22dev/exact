@@ -135,7 +135,8 @@ export function androidSdkFix(env = process.env, packages = androidSdkPackages()
 }
 
 const adb = (env = process.env) => {
-  const tool = resolve(androidSdk(env), 'platform-tools/adb');
+  const suffix = process.platform === 'win32' ? '.exe' : '';
+  const tool = resolve(androidSdk(env), `platform-tools/adb${suffix}`);
   return existsSync(tool) ? tool : 'adb';
 };
 

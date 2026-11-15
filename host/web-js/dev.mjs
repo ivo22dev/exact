@@ -52,7 +52,7 @@ const CHECKPOINT_BYTES = 16 * 1024 * 1024, CHECKPOINTS = 8;
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 // (What a build in `dist` keeps beside it, `dist.gen` and the rest, is no source: beside.mjs.)
-const skipped = new RegExp(String.raw`(^|\/)(target|dist|${besidePattern()}|node_modules|conformance)(\/|$)|(^|\/)\.|\.md$`);
+const skipped = new RegExp(String.raw`(^|[\\/])(target|dist|${besidePattern()}|dist-windows|node_modules|conformance)([\\/]|$)|(^|[\\/])\.|\.md$`);
 // Input rules and manifest paths use `/`, while fs.watch reports native separators.
 const watch = (path, options, notify) => fsWatch(path, options, (event, name) => notify(event, name == null ? name : name.replaceAll(sep, '/')));
 const backendFile = (name) => /^\.exact(?:\/backend-origin)?$/.test(name);
@@ -84,6 +84,11 @@ let building = null; // the build in flight, stopped with the server
 const stopBuild = (signal = 'SIGTERM') => {
   if (!building) return;
   const pid = building.pid;
+  if (process.platform === 'win32') {
+    try { spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch {}
+    try { building.kill(); } catch {}
+    return;
+  }
   try { process.kill(-pid, signal); } catch { building.kill(signal); }
   // One that does not stop is killed in 5 s, its group with it (not once
   // it is gone: its group id could be another's by then).
@@ -148,7 +153,7 @@ function build(app, dist, keep = () => false, compiler = null, superseded = null
     // The JS target's build itself, rendering no pages (every route is the
     // shell), with the completion marker host/web/build.mjs writes.
     const child = building = spawn(process.execPath, [resolve(root, 'host/web-js/build.mjs'), app.name, '--out', stage, '--render', 'none', '--dev'],
-      { cwd: root, env: { ...process.env, EXACT_APP_DIR: app.dir, ...(compiler ? { EXACT_WEB_COMPILER: compiler } : {}) }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      { cwd: root, env: { ...process.env, EXACT_APP_DIR: app.dir, ...(compiler ? { EXACT_WEB_COMPILER: compiler } : {}) }, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
     let log = '';
     child.stdout.on('data', (d) => { log += d; });
     child.stderr.on('data', (d) => { log += d; });
@@ -158,6 +163,7 @@ function build(app, dist, keep = () => false, compiler = null, superseded = null
     // outlive a stopped leader for a moment, holding Cargo's lock): waited
     // for, 5 s at most before they are killed.
     const groupGone = (then, until = Date.now() + 5000) => {
+      if (process.platform === 'win32') { clearTimeout(child.escalate); return then(); }
       try { process.kill(-child.pid, 0); } catch (e) { if (e.code === 'ESRCH') { clearTimeout(child.escalate); return then(); } }
       if (Date.now() > until) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }
       setTimeout(() => groupGone(then, until), 20);
@@ -432,7 +438,7 @@ export async function devJs({ app, dist, port, host, origins, gate, lan, allowHo
     }
     tool.path = ownTool;
     const started = new Date();
-    const child = tool.child = spawn('cargo', ['build', '-q', '--profile', 'host-dev', '-p', 'exact-web-js'], { cwd: root, stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+    const child = tool.child = spawn('cargo', ['build', '-q', '--profile', 'host-dev', '-p', 'exact-web-js'], { cwd: root, stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
     let err = '';
     child.stderr.on('data', (d) => { err = (err + d).slice(-64000); });
     child.on('error', (e) => { if (tool.child === child) { tool.child = null; console.log(`the design reader did not build (design edits take the full build): ${e.message}`); resumeAfterReader(); } });
@@ -454,7 +460,7 @@ export async function devJs({ app, dist, port, host, origins, gate, lan, allowHo
         cleaned = true;
         console.log(`the design reader did not link (stale incremental state in ${stale.join(', ')}): cleaning ${stale.length === 1 ? 'it' : 'them'} from host-dev and building it again`);
         // A group of its own, which the loop's stop ends too.
-        const clean = tool.cleaner = spawn('cargo', ['clean', '-q', '--profile', 'host-dev', ...stale.flatMap((c) => ['-p', c])], { cwd: root, stdio: 'ignore', detached: true });
+        const clean = tool.cleaner = spawn('cargo', ['clean', '-q', '--profile', 'host-dev', ...stale.flatMap((c) => ['-p', c])], { cwd: root, stdio: 'ignore', detached: process.platform !== 'win32', windowsHide: true });
         clean.on('exit', (code) => {
           if (tool.cleaner !== clean) return;
           tool.cleaner = null;
@@ -492,7 +498,7 @@ export async function devJs({ app, dist, port, host, origins, gate, lan, allowHo
       } catch (error) { return done({ error: error.message }); }
       // The Cargo fallback can start compilers of its own.
       const child = spawn(compiler.cmd, [...compiler.pre, ...args], { cwd: root, env: compiler.env,
-        stdio: inspect ? ['ignore', 'ignore', 'pipe'] : ['pipe', 'pipe', 'pipe'], detached: true });
+        stdio: inspect ? ['ignore', 'ignore', 'pipe'] : ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
       if (inspect) inspections.add(child);
       else tool.reading = child;
       const untrack = () => {
@@ -875,7 +881,7 @@ export async function devJs({ app, dist, port, host, origins, gate, lan, allowHo
       if (packages.has(dir) || !existsSync(dir)) continue;
       packages.add(dir);
       // TypeScript and Rust discover sources within these trees.
-      watchers.push(watch(dir, { recursive: true }, changed(dir, /(^|\/)node_modules(\/|$)/, false)));
+      watchers.push(watch(dir, { recursive: true }, changed(dir, /(^|[\\/])node_modules([\\/]|$)/, false)));
     }
     // Group the Contract compiler's reads and install links by their parent.
     // Watching the named entries also catches replacements and missing imports.
@@ -1011,7 +1017,7 @@ for(;;){
     const identity = `${executable.dev}:${executable.ino}:${executable.mtimeMs}:${executable.size}`;
     if (!patcher.child || patcher.path !== tool.path || patcher.identity !== identity) {
       stopGroup(patcher.child);
-      const child = patcher.child = spawn(tool.path, ['design-serve', resolve(app.dir, 'app.contract')], { cwd: root, env: toolEnv(), stdio: ['pipe', 'pipe', 'ignore'], detached: true });
+      const child = patcher.child = spawn(tool.path, ['design-serve', resolve(app.dir, 'app.contract')], { cwd: root, env: toolEnv(), stdio: ['pipe', 'pipe', 'ignore'], detached: process.platform !== 'win32', windowsHide: true });
       patcher.path = tool.path;
       patcher.identity = identity;
       const asks = patcher.asks = new Map();
