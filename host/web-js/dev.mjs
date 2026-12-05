@@ -56,7 +56,10 @@ const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 // (What a build in `dist` keeps beside it, `dist.gen` and the rest, is no source: beside.mjs.)
 const skipped = new RegExp(String.raw`(^|[\\/])(target|dist|${besidePattern()}|dist-windows|node_modules|conformance)([\\/]|$)|(^|[\\/])\.|\.md$`);
 // Input rules and manifest paths use `/`, while fs.watch reports native separators.
-const watch = (path, options, notify) => fsWatch(path, options, (event, name) => notify(event, name == null ? name : name.replaceAll(sep, '/')));
+// A path through a symlink (a pnpm workspace package in node_modules) is watched at its real
+// directory: Bun's recursive watcher on Windows refuses the link with ENOENT. Names stay relative.
+const watchedPath = (path) => { try { return realpathSync(path); } catch { return path; } };
+const watch = (path, options, notify) => fsWatch(watchedPath(path), options, (event, name) => notify(event, name == null ? name : name.replaceAll(sep, '/')));
 const backendFile = (name) => /^\.exact(?:\/backend-origin)?$/.test(name);
 /** The files beside app.json a setting is read from (`import.meta.env`, LLP 1153 D4): inputs, though dot files. */
 const settingsFile = (name) => /^\.env(?:\.local)?$/.test(name);
