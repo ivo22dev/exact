@@ -7,8 +7,13 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+[features]
+default = []
+powersync = ["dep:powersync_core"]
+
 [dependencies]
 ibex2 = { path = "../ibex2", default-features = false }
+powersync_core = { version = "0.5.4", features = ["static"], optional = true }
 # The minimum Apple OS's SQLite is older than rusqlite's bindings.
 [target.'cfg(target_vendor = "apple")'.dependencies]
 rusqlite = { version = "0.41.1", features = ["bundled", "hooks", "limits", "extra_check"] }
