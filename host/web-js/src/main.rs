@@ -691,7 +691,26 @@ fn write_declarations(
     std::fs::write(dir.join("app.contract.d.ts"), declarations).map_err(|e| e.to_string())
 }
 
+#[cfg(windows)]
 fn main() -> ExitCode {
+    // As `contract` does (LLP 1035.005 D2): a Windows executable's main thread
+    // has a 1 MiB stack, which a debug build overflows lowering a large app
+    // (a 68-component catalog). The work runs on a thread with room for it.
+    std::thread::Builder::new()
+        .name("exact-web-js".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(run)
+        .expect("cannot start compiler worker")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+#[cfg(not(windows))]
+fn main() -> ExitCode {
+    run()
+}
+
+fn run() -> ExitCode {
     contract::output::blocking_output();
     if let Err(e) = contract::root::find_for_executable() {
         eprintln!("exact-web-js: {e}");
