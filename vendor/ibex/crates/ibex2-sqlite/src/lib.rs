@@ -27,9 +27,38 @@ const MAX_ROWS: usize = 100_000;
 const MAX_COMMANDS: usize = 10_000;
 #[derive(Default)]
 pub struct SqliteProvider;
+
+#[derive(Default, Clone, Copy)]
+struct ConfiguredSqliteProvider {
+    powersync: bool,
+}
+
 /// Register this provider from an app shell that links SQL storage.
 pub fn link() {
     sqlite::link(Arc::new(SqliteProvider));
+}
+
+/// Register this provider with opt-in statically linked SQLite extensions
+/// declared by the app manifest (`app.json` -> `sqlite.extensions`).
+pub fn link_with_extensions(extensions: &[&str]) {
+    let powersync = extensions.iter().any(|name| *name == "powersync");
+    #[cfg(feature = "powersync")]
+    if powersync {
+        register_powersync_static();
+    }
+    sqlite::link(Arc::new(ConfiguredSqliteProvider { powersync }));
+}
+
+#[cfg(feature = "powersync")]
+fn register_powersync_static() {
+    use std::sync::Once;
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        // `powersync_init_static` registers PowerSync's entry point via
+        // `sqlite3_auto_extension` on the bundled SQLite library before connections open.
+        let rc = powersync_core::powersync_init_static();
+        assert_eq!(rc, 0, "powersync_init_static failed with SQLite rc {rc}");
+    });
 }
 
 struct Session {
@@ -98,6 +127,12 @@ fn sql_error(e: rusqlite::Error) -> HostError {
 
 impl sqlite::Provider for SqliteProvider {
     fn open(&self, location: Location) -> Result<Arc<dyn sqlite::Connection>, HostError> {
+        ConfiguredSqliteProvider { powersync: false }.open(location)
+    }
+}
+
+impl sqlite::Provider for ConfiguredSqliteProvider {
+    fn open(&self, location: Location) -> Result<Arc<dyn sqlite::Connection>, HostError> {
         let path = location.path;
         if !path.is_absolute()
             || path.to_str().is_none()
@@ -141,6 +176,11 @@ impl sqlite::Provider for SqliteProvider {
             )),
         })?;
         REFUSED.take();
+        let powersync = self.powersync;
+        #[cfg(feature = "powersync")]
+        if powersync {
+            register_powersync_static();
+        }
         let mut connection = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -155,8 +195,11 @@ impl sqlite::Provider for SqliteProvider {
         connection
             .set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
             .map_err(sql_error)?;
+        // PowerSync registers INSTEAD OF triggers on its synced views that invoke
+        // extension-provided SQL functions (powersync_*). Allow trusted schema only
+        // when the app explicitly opts into the powersync extension.
         connection
-            .set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
+            .set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, powersync)
             .map_err(sql_error)?;
         connection
             .execute_batch("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;")
@@ -180,14 +223,24 @@ impl sqlite::Provider for SqliteProvider {
                     AuthAction::Attach { .. } | AuthAction::Detach { .. } => {
                         "ATTACH and DETACH: a connection reaches only its own file".into()
                     }
-                    AuthAction::CreateVtable { .. } | AuthAction::DropVtable { .. } => {
+                    AuthAction::CreateVtable { module_name, .. }
+                    | AuthAction::DropVtable { module_name, .. } => {
+                        if powersync && module_name.starts_with("powersync") {
+                            return Authorization::Allow;
+                        }
                         "a virtual table: no virtual table modules are loaded".into()
                     }
                     AuthAction::Savepoint { .. } => {
+                        if powersync {
+                            return Authorization::Allow;
+                        }
                         "SAVEPOINT: use transaction([...]) for statements that commit together"
                             .into()
                     }
                     AuthAction::Transaction { .. } if !own.load(Ordering::Relaxed) => {
+                        if powersync {
+                            return Authorization::Allow;
+                        }
                         "BEGIN, COMMIT and ROLLBACK: use transaction([...]) for statements that commit together".into()
                     }
                     AuthAction::Function { function_name }
@@ -198,9 +251,11 @@ impl sqlite::Provider for SqliteProvider {
                     AuthAction::Pragma {
                         pragma_name,
                         pragma_value: None,
-                    } if own.load(Ordering::Relaxed)
+                    } if (own.load(Ordering::Relaxed) || powersync)
                         && pragma_name.eq_ignore_ascii_case("schema_version") =>
                     {
+                        // Read-only schema_version counter: ibex2-sqlite reads it internally,
+                        // and powersync_core reads it while applying checkpoints.
                         return Authorization::Allow
                     }
                     AuthAction::Pragma { pragma_name, .. }

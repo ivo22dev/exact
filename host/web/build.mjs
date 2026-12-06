@@ -655,8 +655,11 @@ const production = buildEnv.EXACT_UPDATE_TRUST === 'production';
 const webModules = app.modulesFor('web');
 const provided = webModules.web ? factoryTags(await import(webModules.web)) : [];
 const hostDir = resolve(stage, '.host');
+const sqlitePowersync = Array.isArray(app.manifest?.sqlite?.extensions) && app.manifest.sqlite.extensions.includes('powersync');
 function copyHostFiles(group, only) {
-  for (const [name, source] of Object.entries(webHostFiles(group))) {
+  for (const [name, defaultSource] of Object.entries(webHostFiles(group))) {
+    const source = sqlitePowersync && (name === 'sqlite3.mjs' || name === 'sqlite3.wasm')
+      ? `host/web/powersync/${name}` : defaultSource;
     if (only && name !== only) continue;
     if (!name.endsWith('.js')) { copyFileSync(resolve(root, source), resolve(stage, name)); continue; }
     // The module realm's prelude is joined from its scripts here: the module group is copied without the host glue's build.
