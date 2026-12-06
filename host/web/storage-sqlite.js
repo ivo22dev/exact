@@ -3,6 +3,7 @@ import { authorize } from './storage-fs.js';
 
 // Owners exist before their first query, but workers still start lazily.
 const workers = new Map();
+const openConnections = new Map();
 let nextClient = 0;
 const failure = message => Object.assign(new Error(message), { kind: 'Unavailable' });
 
@@ -92,7 +93,15 @@ export function createSqlite(appId, grants) {
       close: () => request('statementClose', [database, id]),
     });
   }
-  function database(id) {
+  const live = new Map();
+  function database(id, path) {
+    const binding = { request, id }, key = JSON.stringify([appId, path]);
+    openConnections.set(key, binding);
+    live.set(key, binding);
+    const forget = () => {
+      if (openConnections.get(key) === binding) openConnections.delete(key);
+      if (live.get(key) === binding) live.delete(key);
+    };
     return Object.freeze({
       execute: (sql, params = []) => request('execute', [id, sql, params]),
       query: (sql, params = []) => request('query', [id, sql, params]),
@@ -102,14 +111,25 @@ export function createSqlite(appId, grants) {
         try { foreignKeys = transactionMode(options); } catch (error) { return Promise.reject(error); }
         return request('transaction', [id, commands, foreignKeys === 'check']);
       },
-      close: () => request('close', [id]),
+      close: () => request('close', [id]).finally(forget),
     });
   }
   return Object.freeze({
     async open(path) {
       path = authorize(grants, 'sqlite.open', path);
-      return database(await request('open', [path]));
+      return database(await request('open', [path]), path);
     },
-    dispose,
+    // This is a host-side capability. Both the portable request and the TS open
+    // must have a grant for the same path in the same page's storage namespace.
+    reuseOpen(path, commands, transaction) {
+      path = authorize(grants, 'sqlite.open', path);
+      const binding = openConnections.get(JSON.stringify([appId, path]));
+      return binding?.request('portable', [binding.id, commands, transaction]);
+    },
+    dispose() {
+      for (const [key, binding] of live) if (openConnections.get(key) === binding) openConnections.delete(key);
+      live.clear();
+      dispose();
+    },
   });
 }
