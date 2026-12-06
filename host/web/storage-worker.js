@@ -4,6 +4,8 @@ import { createFileStore, lockPaths, normalizePath, holdLock, holdTimed, databas
 
 const ready = sqlite3InitModule({ locateFile: file => file === 'sqlite3.wasm'
   ? new URL('./sqlite3.wasm', import.meta.url).href : new URL(file, import.meta.url).href });
+const powersyncEnabled = Array.isArray(sqlite3InitModule.exactExtensions)
+  && sqlite3InitModule.exactExtensions.includes('powersync');
 const clients = new Map();
 let retiring = Promise.resolve();
 const limit = 16 * 1024 * 1024;
@@ -73,7 +75,8 @@ function enforcement(sqlite, session, value) {
 function configure(sqlite, session) {
   const { capi: c } = sqlite, db = session.db;
   db.checkRc(c.sqlite3_db_config(db.pointer, c.SQLITE_DBCONFIG_DEFENSIVE, 1, 0));
-  db.checkRc(c.sqlite3_db_config(db.pointer, c.SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, 0));
+  // Opt-in powersync_core needs trusted_schema for INSTEAD OF triggers on views (mirrors ibex2-sqlite).
+  db.checkRc(c.sqlite3_db_config(db.pointer, c.SQLITE_DBCONFIG_TRUSTED_SCHEMA, powersyncEnabled ? 1 : 0, 0));
   db.exec('PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;');
   c.sqlite3_limit(db.pointer, c.SQLITE_LIMIT_LENGTH, limit);
   c.sqlite3_limit(db.pointer, c.SQLITE_LIMIT_SQL_LENGTH, 1024 * 1024);
@@ -82,15 +85,21 @@ function configure(sqlite, session) {
   const denied = new Map([
     [c.SQLITE_ATTACH, 'ATTACH and DETACH: a connection reaches only its own file'],
     [c.SQLITE_DETACH, 'ATTACH and DETACH: a connection reaches only its own file'],
-    [c.SQLITE_CREATE_VTABLE, 'a virtual table: no virtual table modules are loaded'],
-    [c.SQLITE_DROP_VTABLE, 'a virtual table: no virtual table modules are loaded'],
-    [c.SQLITE_SAVEPOINT, `SAVEPOINT: ${together}`]]);
+    ...(powersyncEnabled ? [] : [
+      [c.SQLITE_CREATE_VTABLE, 'a virtual table: no virtual table modules are loaded'],
+      [c.SQLITE_DROP_VTABLE, 'a virtual table: no virtual table modules are loaded'],
+      [c.SQLITE_SAVEPOINT, `SAVEPOINT: ${together}`],
+    ])]);
   // What is refused, and why, is the error's message (`validate`); the words
   // are the native provider's (ibex2-sqlite).
   const refuse = why => { session.refused = why; return c.SQLITE_DENY; };
   db.checkRc(c.sqlite3_set_authorizer(db.pointer, (_unused, action, first, second) => {
     if (denied.has(action)) return refuse(denied.get(action));
-    if (action === c.SQLITE_TRANSACTION && !session.internal) return refuse(`BEGIN, COMMIT and ROLLBACK: ${together}`);
+    if (powersyncEnabled && (action === c.SQLITE_CREATE_VTABLE || action === c.SQLITE_DROP_VTABLE)) {
+      return String(second ?? '').startsWith('powersync') ? c.SQLITE_OK
+        : refuse('a virtual table: only powersync* virtual table modules are allowed');
+    }
+    if (action === c.SQLITE_TRANSACTION && !session.internal && !powersyncEnabled) return refuse(`BEGIN, COMMIT and ROLLBACK: ${together}`);
     if (action === c.SQLITE_FUNCTION && String(second).toLowerCase() === 'load_extension') return refuse('load_extension: extensions are not loaded');
     // A `foreignKeys: 'check'` batch's own PRAGMA foreign_keys lines (a
     // migrator writes them around a rebuild) are no-ops; elsewhere refused.
@@ -99,7 +108,9 @@ function configure(sqlite, session) {
         : refuse(`PRAGMA ${first}: the host sets the connection's options; app SQL may run only PRAGMA ${[...allowedPragmas].join(', ')}; ${foreignKeysCheck}`);
     }
     if (action === c.SQLITE_PRAGMA && !allowedPragmas.has(String(first).toLowerCase())
-      && !(session.serializing && first === 'page_count') && !(session.internal && first === 'schema_version')) {
+      && !(session.serializing && first === 'page_count')
+      && !(session.internal && first === 'schema_version')
+      && !(powersyncEnabled && String(first).toLowerCase() === 'schema_version' && !second)) {
       return refuse(`PRAGMA ${first}: the host sets the connection's options; app SQL may run only PRAGMA ${[...allowedPragmas].join(', ')}`);
     }
     return c.SQLITE_OK;
