@@ -306,17 +306,19 @@ export async function devJs({ app, dist, port, host, origins, gate, lan, allowHo
   startup.handoff(() => shutdown ??= (async () => { stopping = true; await stopCompilers(); process.exit(); })());
   const budget = /\|\s*Dev restart[^|]*\|\s*([^|\n]+)/.exec(readFileSync(resolve(root, 'rules/RULES.md'), 'utf8'))?.[1].trim() ?? '?';
   const t0 = Date.now();
-  // A first build that fails (a refusal or a compile error) serves its
-  // errors in the page and builds again at the next edit. One an app source
-  // moved during (the watchers come after it) is built again before the
-  // loop serves anything.
-  // At most three times: a build that writes one of its own inputs (a
-  // build script's generated file) is served after that, and built again
-  // once the watchers are on.
+  // A first build that fails (a refusal or a compile error) serves its errors in the page and builds again at the
+  // next edit. One an app source moved during (the watchers come after it) is built again before the loop serves
+  // anything. At most three times: a build that writes one of its own inputs (a build script's generated file) is
+  // served after that, and built again once the watchers are on.
   let built, startMoved = false;
   for (let moved = false, tries = 1; ; moved = false, tries++) {
     const begun = Date.now();
     const earlyWatch = (base, input) => watch(base, { recursive: true }, (_, name) => {
+      // Windows may report a generated file write as a change to the whole folder.
+      if (name === '.exact') {
+        name = '.exact/backend-origin';
+        if (!existsSync(resolve(base, name))) return;
+      }
       if (!moved && earlyEventMoved(base, name, begun, { input, skipped, movedSince, findMovedInput })) moved = true;
     });
     const early = [
