@@ -376,6 +376,9 @@ function capturedOrigins(stage) {
 const within=(path,root)=>path===root || path.startsWith(root+sep);
 // A path as the disk names it (a symlinked stage's real place); one that isn't there, an importer from outside the stage
 // a bundler names, stays as written, which `within` then leaves alone.
+// Windows: a path under a `\\?\` (verbatim) root realpaths to the same spelling, so one package
+// reached from two roots reads as two copies; compare the plain spelling.
+const plainPath=path=>process.platform!=='win32' ? path : path.startsWith('\\\\?\\UNC\\') ? '\\\\'+path.slice(8) : path.startsWith('\\\\?\\') ? path.slice(4) : path;
 const physicalId=id=>{ if (!isAbsolute(id)) return id; try { return realpathSync.native(id); } catch { return id; } };
 /** Capture into the stage the declarations of every package the captured
  * TypeScript names, and of the packages those declarations name: each found
@@ -407,7 +410,7 @@ export function stagePackages(stage, parse) {
       if (!within(candidate,stage) && !within(stage,candidate) && existsSync(join(candidate,'package.json'))) {
         const mirror=(from,to)=>within(at,from) ? resolve(to,relative(from,at),'node_modules') : null;
         const modules=owner ? mirror(owner.from,owner.at) ?? owner.modules : mirror(root[1],root[0]) ?? resolve(root[0],'node_modules');
-        return {real:realpathSync(candidate),installed:candidate,place:join(modules,name),modules};
+        return {real:plainPath(realpathSync(candidate)),installed:candidate,place:join(modules,name),modules};
       }
       const up=dirname(at);
       if (up===at) return null;
