@@ -130,7 +130,11 @@ export function createStorageRequests(appId, admitted) {
             return {...c,params:c.params.map(sqlValue)};
           });
           if(op==='sqlite.transaction' && commands.some(c=>c.kind!=='execute'))throw new Error('SQLite write transaction requires execute commands');
-          value=await inTurn(args.path, async () => {
+          const transaction = op === 'sqlite.transaction';
+          const encodeResults = results => results.map((r, i) => commands[i].kind === 'query'
+            ? { columns: r.columns, rows: r.rows.map(row => row.map(wire)) } : result(r));
+          const reused = args.reuseOpen === true ? sqlite.reuseOpen(args.path, commands, transaction) : undefined;
+          value = reused ? encodeResults(await reused) : await inTurn(args.path, async () => {
             const db=await sqlite.open(args.path);
             try {
               check();
