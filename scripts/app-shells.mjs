@@ -504,8 +504,14 @@ fn main() {
 
 export function authoredCrates(dir, manifest, name, kinds) {
   const config = hostConfiguration(dir, manifest, name, appCrates(dir), false);
+  const sqliteExtensions = [...new Set(manifest.sqlite?.extensions ?? [])].sort();
   return Object.fromEntries(kinds.map(kind => {
-    const dep = path => `{ path = ${JSON.stringify(pathFrom(resolve(dir, kind), resolve(ROOT, path)))} }`;
+    const dep = path => {
+      const features = path === 'vendor/ibex/crates/ibex2-sqlite' && sqliteExtensions.length
+        ? `, features = [${sqliteExtensions.map(f => JSON.stringify(f)).join(', ')}]`
+        : '';
+      return `{ path = ${JSON.stringify(pathFrom(resolve(dir, kind), resolve(ROOT, path)))}${features} }`;
+    };
     return [kind, hostCrateFiles(kind, config, '..', dep)];
   }));
 }
@@ -652,10 +658,12 @@ export function ensureShells(dir, manifest = readBaseManifest(dir), name = null)
   // module), the files copied from the checkout, its patch table and its lock (a dependency the SDK moved), the
   // manifest's platforms, the app's name, its own crates and the package that fills the native slot.
   const commit = spawnSync('git', ['-C', ROOT, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout?.trim() ?? '';
+  const sqliteExtensions = [...new Set(manifest.sqlite?.extensions ?? [])].sort();
   const stamp = {
     exact2: ROOT, app: dir, commit, name, title, crates, native, members: own, taken: taken.stamp, data, typescript,
     ...(preload ? { preload } : {}),
     ...(updates ? { updates } : {}),
+    ...(sqliteExtensions.length ? { sqliteExtensions } : {}),
     inputs: createHash('sha256').update([readFileSync(fileURLToPath(import.meta.url), 'utf8'), APPLE_BUILD_SCRIPT, ...copied.map(([, text]) => text), ...patches, readFileSync(resolve(ROOT, 'Cargo.lock'), 'utf8')].join('\0')).digest('hex'),
   };
   besideApp(dir, members.host.length + members.gpu.length > 0);
@@ -687,7 +695,13 @@ ${patches.join('\n')}
   for (const [file, text] of copied) wrote = writeChanged(resolve(shells, file), text) || wrote;
   for (const kind of crates) {
     const host = kind === 'android' ? { ...config, title: workspaceTitle } : config;
-    const files = hostCrateFiles(kind, host, '../../..', path => `{ path = ${JSON.stringify(pathWithin(resolve(shells, kind), resolve(checkout, path)))} }`);
+    const dep = path => {
+      const features = path === 'vendor/ibex/crates/ibex2-sqlite' && sqliteExtensions.length
+        ? `, features = [${sqliteExtensions.map(f => JSON.stringify(f)).join(', ')}]`
+        : '';
+      return `{ path = ${JSON.stringify(pathWithin(resolve(shells, kind), resolve(checkout, path)))}${features} }`;
+    };
+    const files = hostCrateFiles(kind, host, '../../..', dep);
     for (const [file, text] of Object.entries(files)) wrote = writeChanged(resolve(shells, kind, file), text) || wrote;
     // A file an earlier shape wrote (app.ts added or removed, the dev driver) goes.
     const keep = new Set(Object.keys(files));
