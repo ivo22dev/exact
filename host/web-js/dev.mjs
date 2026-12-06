@@ -280,18 +280,17 @@ export async function devJs({ app, dist, port, host, origins, gate, lan, allowHo
   startup.handoff(() => shutdown ??= (async () => { stopping = true; await stopCompilers(); process.exit(); })());
   const budget = /\|\s*Dev restart[^|]*\|\s*([^|\n]+)/.exec(readFileSync(resolve(root, 'rules/RULES.md'), 'utf8'))?.[1].trim() ?? '?';
   const t0 = Date.now();
-  // A first build that fails (a refusal or a compile error) serves its
-  // errors in the page and builds again at the next edit. One an app source
-  // moved during (the watchers come after it) is built again before the
-  // loop serves anything.
-  // At most three times: a build that writes one of its own inputs (a
-  // build script's generated file) is served after that, and built again
-  // once the watchers are on.
+  // A first build that fails (a refusal or a compile error) serves its errors in the page and builds again at the
+  // next edit. One an app source moved during (the watchers come after it) is built again before the loop serves
+  // anything. At most three times: a build that writes one of its own inputs (a build script's generated file) is
+  // served after that, and built again once the watchers are on.
   let built, startMoved = false;
   for (let moved = false, tries = 1; ; moved = false, tries++) {
     const begun = Date.now();
     const earlyWatch = (base, input) => watch(base, { recursive: true }, (_, name) => {
-      if (!moved && name && input(name) && movedSince(resolve(base, name), begun)) moved = true;
+      // Windows reports a build's write inside `.exact` as a folder change: only its backend-origin is an input.
+      const path = resolve(base, name === '.exact' ? '.exact/backend-origin' : name ?? '');
+      if (!moved && name && input(name) && (name !== '.exact' || existsSync(path)) && movedSince(path, begun)) moved = true;
     });
     const early = [
       earlyWatch(app.dir, name => (!skipped.test(name) && name !== 'app.contract.d.ts') || backendFile(name) || settingsFile(name)),
