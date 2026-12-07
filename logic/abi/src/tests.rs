@@ -1489,3 +1489,44 @@ fn a_coded_failure_keeps_its_class_and_reason_across_the_seam() {
     unknown.string("");
     assert!(read_result(&mut Reader::new(&unknown.into_vec())).is_err());
 }
+
+/// A web page has no runner journal: it drains the source's log lines
+/// through `exact_logic_take_logs`, a count and each line, once.
+#[test]
+fn take_logs_drains_the_sources_lines_into_the_output() {
+    struct Logs(Vec<String>);
+    impl DataSource for Logs {
+        fn grants(&self) -> &str {
+            ""
+        }
+        fn query(&mut self, _: &str, _: &[Value]) -> Result<Value, DataError> {
+            unreachable!()
+        }
+        fn answer(&mut self, _: &mut Store, _: &str, _: &[Value]) -> Result<Answer, DataError> {
+            unreachable!()
+        }
+        fn parse(
+            &mut self,
+            _: &mut Store,
+            _: &str,
+            _: &[Value],
+            _: Outcome,
+        ) -> Result<Answer, DataError> {
+            unreachable!()
+        }
+        fn take_logs(&mut self) -> Vec<String> {
+            std::mem::take(&mut self.0)
+        }
+    }
+    let mut module = Session::new(Logs(vec!["[ff:probe] one".into(), "two".into()]));
+    for expected in [vec!["[ff:probe] one", "two"], vec![]] {
+        module.take_logs().unwrap();
+        let mut r = reader(module.output()).unwrap();
+        assert_eq!(r.u8().unwrap(), 4);
+        let lines: Vec<String> = (0..r.count().unwrap())
+            .map(|_| r.string().unwrap())
+            .collect();
+        end(&r).unwrap();
+        assert_eq!(lines, expected);
+    }
+}

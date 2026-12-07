@@ -161,7 +161,16 @@ export async function install(data, sources, load = p => fetchHostAsset(p).then(
     }
     const r = reader(new Uint8Array(e.memory.buffer, e.exact_logic_output(session), e.exact_logic_output_len(session)).slice());
     if (r.u32() !== ABI) throw new Error('logic ABI version differs');
+    takeLogs();
     return r;
+  };
+  // The source's `DataSource::take_logs` lines, into the journal as a native runner's are (a module built before
+  // `exact_logic_take_logs` keeps them).
+  const takeLogs = () => {
+    if (typeof e.exact_logic_take_logs !== 'function' || e.exact_logic_take_logs(session) !== 0) return;
+    const r = reader(new Uint8Array(e.memory.buffer, e.exact_logic_output(session), e.exact_logic_output_len(session)).slice());
+    if (r.u32() !== ABI || r.u8() !== 4) return;
+    for (let n = r.u32(); n--;) rt.journal.push(`t=${rt.clock.now} ${r.str()}`);
   };
   // A result (`read_result`): now, or an HTTP request for the host to run.
   const result = r => {

@@ -67,6 +67,18 @@ macro_rules! export {
         }
         #[no_mangle]
         #[allow(clippy::missing_safety_doc)]
+        pub unsafe extern "C" fn exact_logic_take_logs(session: usize) -> u32 {
+            if session == 0 {
+                return 1;
+            }
+            u32::from(
+                (&mut *(session as *mut $crate::Session<$data>))
+                    .take_logs()
+                    .is_err(),
+            )
+        }
+        #[no_mangle]
+        #[allow(clippy::missing_safety_doc)]
         pub unsafe extern "C" fn exact_logic_output(session: usize) -> usize {
             (&*(session as *const $crate::Session<$data>))
                 .output()
