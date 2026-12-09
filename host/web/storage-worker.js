@@ -90,6 +90,7 @@ function configure(sqlite, session) {
   const refuse = why => { session.refused = why; return c.SQLITE_DENY; };
   db.checkRc(c.sqlite3_set_authorizer(db.pointer, (_unused, action, first, second) => {
     if (denied.has(action)) return refuse(denied.get(action));
+    if ((action === c.SQLITE_TRANSACTION || action === c.SQLITE_SAVEPOINT) && session.portable && !session.internal) return refuse(together);
     if (action === c.SQLITE_TRANSACTION && !session.internal) return refuse(`BEGIN, COMMIT and ROLLBACK: ${together}`);
     if (action === c.SQLITE_FUNCTION && String(second).toLowerCase() === 'load_extension') return refuse('load_extension: extensions are not loaded');
     // A `foreignKeys: 'check'` batch's own PRAGMA foreign_keys lines (a
@@ -204,10 +205,21 @@ function schemaVersion(session) {
   session.internal = true;
   try { return session.db.selectValue('PRAGMA schema_version'); } finally { session.internal = false; }
 }
+function reply(data, value, error) {
+  const address = { client: data.client, id: data.id };
+  if (error) postMessage({ ...address, error: {
+    kind: 'Unavailable', code: typeof error.code === 'string' ? error.code : sqliteCode(error),
+    message: String(error.message || error),
+  } });
+  else postMessage({ ...address, value }, value instanceof ArrayBuffer ? [value] : value?.bytes instanceof ArrayBuffer ? [value.bytes] : []);
+}
+
 async function close(databases, id) {
   const session = databases.get(id);
   if (!session) return;
   databases.delete(id);
+  for (const data of session.waiting ?? []) reply(data, undefined, new Error('database is closed'));
+  session.waiting = [];
   await releaseSession(session);
 }
 async function releaseSession(session) {
@@ -544,6 +556,33 @@ async function dispatch(owner, { appId, op, args }) {
   finally { if (release) await release(); }
 }
 
+async function portableBatch(owner, data, session) {
+  const [id, commands, transaction] = data.args;
+  session.portable = true;
+  try {
+    if (transaction) return await dispatch(owner, { ...data, op: 'transaction', args: [id, commands, false] });
+    const results = [];
+    for (const { kind, sql, params } of commands) {
+      results.push(await dispatch(owner, { ...data, op: kind, args: [id, sql, params] }));
+    }
+    return results;
+  } finally { session.portable = false; }
+}
+
+async function runRequest(owner, data) {
+  const id = data.args?.[0], session = owner.databases.get(id);
+  try {
+    if (data.op === 'portable' && !session) fail('database is closed');
+    reply(data, data.op === 'portable' ? await portableBatch(owner, data, session) : await dispatch(owner, data));
+  } catch (error) {
+    if (owner.databases.get(id)?.pool && [10, 13].includes(error.resultCode & 0xff)) {
+      // SQLITE_IOERR or SQLITE_FULL may have rolled back the transaction inside SQLite.
+      await close(owner.databases, id);
+    }
+    reply(data, undefined, error);
+  }
+}
+
 async function operate(sqlite, databases, id, session, op, rest) {
   if (op === 'transaction') {
     const [commands, check] = rest;
@@ -639,19 +678,18 @@ onmessage = ({ data }) => {
     return;
   }
   owner.queue = owner.queue.then(async () => {
-    try {
-      await earlierDisposals;
-      const value = await dispatch(owner, data);
-      const transfer = value instanceof ArrayBuffer ? [value] : value?.bytes instanceof ArrayBuffer ? [value.bytes] : [];
-      postMessage({ client: data.client, id: data.id, value }, transfer);
-    } catch (error) {
-      const id = data.args?.[0];
-      if (owner.databases.get(id)?.pool && [10, 13].includes(error.resultCode & 0xff)) {
-        // SQLITE_IOERR or SQLITE_FULL may have rolled back the transaction inside SQLite.
-        await close(owner.databases, id);
-      }
-      postMessage({ client: data.client, id: data.id,
-        error: { kind: 'Unavailable', code: typeof error.code === 'string' ? error.code : sqliteCode(error), message: String(error.message || error) } });
+    await earlierDisposals;
+    const id = data.args?.[0], session = owner.databases.get(id);
+    const autocommit = sqlite => sqlite.capi.sqlite3_get_autocommit(session.db.pointer);
+    // Park the borrower outside the ordered queue so the owner's COMMIT or
+    // ROLLBACK can reach SQLite first. A close rejects the parked requests.
+    if (data.op === 'portable' && session && !autocommit(await ready)) {
+      (session.waiting ??= []).push(data);
+      return;
+    }
+    await runRequest(owner, data);
+    while (session?.waiting?.length && owner.databases.has(id) && autocommit(await ready)) {
+      await runRequest(owner, session.waiting.shift());
     }
   });
 };

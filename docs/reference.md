@@ -8862,6 +8862,11 @@ JSON result or the host's message. The operations:
 | `"fs.compressImage"` | `{"path", "destination", "maxDimension"}`, `"maxBytes"`, `"quality"` or both, and `"type"` (`"image/png"`; absent or `null` is JPEG), `"rotate"`, `"flip"`, `"crop"`; `null` is absent | `{"path", "type", "size", "width", "height"}`, as `storage.fs.compressImage` answers |
 | `"fs.transformImage"` | `{"path", "destination"}` and `storage.fs.transformImage`'s options beside them (`"rotate"`, `"crop"`, `"metadata"`, …; `null` is absent) | `{"path", "type", "size", "width", "height", "colorSpace", "hdr", "metadata"}`, as it answers |
 
+On the web, a SQLite request with `"reuseOpen": true` uses the connection
+already open in the same page's storage namespace, if one exists. Its own
+SQLite grant still applies. The host waits for any manual transaction on that
+connection to finish before running the batch. Use `sqlite.transaction` for an
+atomic write. On native hosts requests open their own connection as usual.
 Grant what it touches: `sqlite.open app:/data/x.db`, `fs.read app:/data`,
 `fs.write app:/data`. Storage is asynchronous and starts after first pixel. It
 is absent at build, so `query` answers a placeholder, and in a scripted drive

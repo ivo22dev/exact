@@ -164,3 +164,41 @@ test('a queued page retry cannot cross another tab’s protected secret update',
     expect(await stale.locator('script[type="module"][src$="/storage-environment.js"]').count()).toBe(1);
   } finally { await browser.close(); server.stop(true); }
 }, 60_000);
+test('a portable batch reuses the page’s open SQLite connection without blocking on its lock', async () => {
+  const sqlite = resolve(import.meta.dirname, '../../node_modules/@sqlite.org/sqlite-wasm/dist');
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === '/sqlite3.mjs') return new Response(readFileSync(resolve(sqlite, 'index.mjs')), { headers: { 'content-type': 'text/javascript' } });
+    if (path === '/sqlite3.wasm') return new Response(readFileSync(resolve(sqlite, 'sqlite3.wasm')), { headers: { 'content-type': 'application/wasm' } });
+    if (path.endsWith('.js')) return new Response(readFileSync(resolve(import.meta.dirname, path.slice(1))), { headers: { 'content-type': 'text/javascript' } });
+    return new Response('<!doctype html>');
+  } });
+  const browser = await suiteBrowser();
+  try {
+    const page = await browser.newPage();
+    await page.goto(server.url.href);
+    const result = await page.evaluate(async () => {
+      const { createSqlite } = await import('/storage-sqlite.js');
+      const path = 'app:/data/catalog.db';
+      const grants = { version: 1, entries: [[1, 'sqlite.open app:/data/catalog.db', ['sqlite-open', 'app:', 'data', 'catalog.db'], null]], error: null };
+      grants.seal = new TextEncoder().encode(JSON.stringify(grants)).reduce((hash, byte) =>
+        BigInt.asUintN(64, (hash ^ BigInt(byte)) * 1099511628211n), 14695981039346656037n).toString(16).padStart(16, '0');
+      const driver = createSqlite('portable-batch', grants);
+      const portable = createSqlite('portable-batch', grants);
+      const db = await driver.open(path);
+      try {
+        await db.execute('CREATE TABLE sample (id INTEGER PRIMARY KEY)');
+        await db.execute('INSERT INTO sample VALUES (1)');
+        const rows = (await portable.reuseOpen(path, [{ kind: 'query', sql: 'SELECT id FROM sample', params: [] }], false))[0].rows;
+        await portable.reuseOpen(path, [{ kind: 'execute', sql: 'INSERT INTO sample VALUES (2)', params: [] }], true);
+        const refused = await portable.reuseOpen(path, [{ kind: 'execute', sql: 'SAVEPOINT sp', params: [] }], false)
+          .catch(error => error.message);
+        const after = (await db.query('SELECT id FROM sample ORDER BY id')).rows;
+        await db.close();
+        const afterClose = portable.reuseOpen(path, [{ kind: 'query', sql: 'SELECT id FROM sample', params: [] }], false);
+        return { rows, after, refused: Boolean(refused), afterClose: afterClose === undefined };
+      } finally { portable.dispose(); driver.dispose(); }
+    });
+    expect(result).toEqual({ rows: [[1n]], after: [[1n], [2n]], refused: true, afterClose: true });
+  } finally { await browser.close(); server.stop(true); }
+}, 60_000);
