@@ -179,9 +179,22 @@ pub fn native_storage_constructor(
         if let Some(refused) = shell_without_sqlite() {
             return Err(refused);
         }
-        Ok(format!(
-            "{{ #[cfg(not(target_arch = \"wasm32\"))] ibex2_sqlite::link(); {constructor} }}"
-        ))
+        let extensions: Vec<&str> = inputs["sqliteExtensions"]
+            .as_array()
+            .map(|items| items.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        if extensions.is_empty() {
+            Ok(format!(
+                "{{ #[cfg(not(target_arch = \"wasm32\"))] ibex2_sqlite::link(); {constructor} }}"
+            ))
+        } else {
+            let list = extensions
+                .iter()
+                .map(|name| format!("{name:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Ok(format!("{{ #[cfg(not(target_arch = \"wasm32\"))] ibex2_sqlite::link_with_extensions(&[{list}]); {constructor} }}"))
+        }
     } else {
         Ok(constructor.to_owned())
     }
@@ -1012,6 +1025,22 @@ mod tests {
         assert_eq!(web_rust_mode(&none), "off");
         let off = serde_json::json!({"rustMode": "off", "rustModule": "app-logic"});
         assert_eq!(web_rust_mode(&off), "off");
+    }
+
+    #[test]
+    fn native_storage_constructor_links_requested_sqlite_extensions() {
+        let plain = serde_json::json!({});
+        let plain_out = super::native_storage_constructor("host()", &plain).unwrap();
+        assert!(plain_out.contains("ibex2_sqlite::link();"), "{plain_out}");
+        let empty = serde_json::json!({"sqliteExtensions": []});
+        let empty_out = super::native_storage_constructor("host()", &empty).unwrap();
+        assert!(empty_out.contains("ibex2_sqlite::link();"), "{empty_out}");
+        let ps = serde_json::json!({"sqliteExtensions": ["powersync"]});
+        let ps_out = super::native_storage_constructor("host()", &ps).unwrap();
+        assert!(
+            ps_out.contains("ibex2_sqlite::link_with_extensions(&[\"powersync\"]);"),
+            "{ps_out}"
+        );
     }
 }
 
