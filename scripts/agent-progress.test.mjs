@@ -3,7 +3,7 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { heartbeat } from './agent.mjs';
@@ -40,5 +40,35 @@ test('test prints each result as it lands and, while a test runs long, where it 
     assert.match(r.stderr, /^still running test "slow": \d+s, at line 5 of 9 \(drag\); a drag past the viewport/m);
     assert.doesNotMatch(r.stderr, /running test "quick"/);
     assert.match(r.stderr, /^ {2}slow: line 9: no$/m);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('EXACT_TEST_REPORT has a line per test: its verdict, start and end, failures and journal', () => {
+  const dir = mkdtempSync(resolve(tmpdir(), 'exact-test-report-'));
+  try {
+    writeFileSync(resolve(dir, 'app.json'), JSON.stringify({ name: 'Report', app: { id: 'dev.exact.report', name: 'Report' } }));
+    writeFileSync(resolve(dir, 'app.contract'), 'component App\n  view\n    text "Test"\n');
+    writeFileSync(resolve(dir, 'app.test.contract'), 'test "quick"\n  expect text "x" == "Test"\n');
+    const source = `
+      const { main } = await import(${JSON.stringify(resolve(import.meta.dir, 'agent.mjs'))});
+      process.exit(await main(['web', '--app', ${JSON.stringify(dir)}, '--test', ${JSON.stringify(resolve(dir, 'app.test.contract'))}], { runTests: async ({ atLine, atResult }) => {
+        const quick = { name: 'quick', index: 0, failures: [], notes: [], journal: { lines: ['t=0 console.log: [ff:probe] a'], host: [] } };
+        const slow = { name: 'slow', index: 1, failures: ['slow: line 9: no'], notes: [], shots: ['slow.png'] };
+        atLine({ name: 'quick', index: 0, line: 2, last: 2, op: 'expect' });
+        atResult(quick);
+        atLine({ name: 'slow', index: 1, line: 5, last: 9, op: 'tap' });
+        atResult(slow);
+        atResult({ name: 'phone', index: 2, failures: [], notes: [], skipped: 'on ios' });
+        return { results: [quick, slow], passed: 1, failed: 1, skipped: 1 };
+      } }));`;
+    const report = resolve(dir, 'report.ndjson');
+    const r = spawnSync(process.execPath, ['-e', source], { cwd: dir, encoding: 'utf8', timeout: 20_000, env: { ...process.env, EXACT_FEEDBACK: '0', EXACT_TEST_REPORT: report } });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    const rows = readFileSync(report, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.deepEqual(rows.map((row) => [row.name, row.status]), [['quick', 'passed'], ['slow', 'failed'], ['phone', 'skipped']]);
+    assert.deepEqual(rows[0].journal.lines, ['t=0 console.log: [ff:probe] a']);
+    assert.deepEqual([rows[1].failures, rows[1].shots], [['slow: line 9: no'], ['slow.png']]);
+    assert.ok(rows[0].startedAt <= rows[0].endedAt && rows[0].endedAt <= rows[1].endedAt);
+    assert.equal(rows[2].startedAt, null);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
