@@ -63,7 +63,8 @@ export function androidLocaleFilterArgs(manifest, reach) {
 }
 export const androidSdk = (env = process.env, platform = process.platform, home = homedir()) =>
   env.ANDROID_HOME || env.ANDROID_SDK_ROOT
-  || resolve(home, platform === 'darwin' ? 'Library/Android/sdk' : 'Android/Sdk');
+  || (platform === 'win32' && env.LOCALAPPDATA ? resolve(env.LOCALAPPDATA, 'Android/Sdk') : null)
+  || resolve(home, platform === 'darwin' ? 'Library/Android/sdk' : platform === 'win32' ? 'AppData/Local/Android/Sdk' : 'Android/Sdk');
 export const androidAdb = (env = process.env, platform = process.platform, home = homedir()) => {
   const tool = resolve(androidSdk(env, platform, home), platform === 'win32' ? 'platform-tools/adb.exe' : 'platform-tools/adb');
   return existsSync(tool) ? tool : 'adb';

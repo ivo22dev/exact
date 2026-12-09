@@ -54,9 +54,12 @@ const CHECKPOINT_BYTES = 16 * 1024 * 1024, CHECKPOINTS = 8;
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 // (What a build in `dist` keeps beside it, `dist.gen` and the rest, is no source: beside.mjs.)
-const skipped = new RegExp(String.raw`(^|\/)(target|dist|${besidePattern()}|node_modules|conformance)(\/|$)|(^|\/)\.|\.md$`);
+const skipped = new RegExp(String.raw`(^|[\\/])(target|dist|${besidePattern()}|dist-windows|node_modules|conformance)([\\/]|$)|(^|[\\/])\.|\.md$`);
 // Input rules and manifest paths use `/`, while fs.watch reports native separators.
-const watch = (path, options, notify) => fsWatch(path, options, (event, name) => notify(event, name == null ? name : name.replaceAll(sep, '/')));
+// A path through a symlink (a pnpm workspace package in node_modules) is watched at its real
+// directory: Bun's recursive watcher on Windows refuses the link with ENOENT. Names stay relative.
+const watchedPath = (path) => { try { return realpathSync(path); } catch { return path; } };
+const watch = (path, options, notify) => fsWatch(watchedPath(path), options, (event, name) => notify(event, name == null ? name : name.replaceAll(sep, '/')));
 const backendFile = (name) => /^\.exact(?:\/backend-origin)?$/.test(name);
 /** The files beside app.json a setting is read from (`import.meta.env`, LLP 1153 D4): inputs, though dot files. */
 const settingsFile = (name) => /^\.env(?:\.local)?$/.test(name);
@@ -143,13 +146,11 @@ export function build(app, dist, keep = () => false, compiler = null, superseded
   // would be sources moved since it began, and it would be set aside (#115).
   try { installedFileDependencies(app.dir); } catch (error) { applyManifest(app, currentManifest(app), { idOnly: true }); return Promise.resolve({ packages: devPackages(stage), error: error.message }); }
   const began = Date.now(), sources = appSources(app.dir, resolve(dist)).digest, manifest = currentManifest(app), shown = withManifest(app, manifest);
-  // The app's own inputs beside its Contract sources, and which were there.
   const own = [designPath(app.dir) ?? resolve(app.dir, 'app.forma'), resolve(app.dir, 'app.ts'), resolve(app.dir, 'app.json'), resolve(app.dir, '.exact/backend-origin'), resolve(app.dir, '.env.local'), resolve(app.dir, '.env')];
   const there = new Set(own.filter((path) => existsSync(path)));
   const known = new Set(lastSources.filter((path) => existsSync(path)));
   return new Promise((resolveDone) => {
     const done = (result) => { if (!result.superseded) applyManifest(app, manifest, { idOnly: Boolean(result.error) }); resolveDone(result); };
-    // The JS target's shell-only build, with host/web/build.mjs's completion marker.
     const child = building = spawn(process.execPath, [resolve(root, 'host/web-js/build.mjs'), app.name, ...(manifest ? ['--resolved-app-id', manifest.app.id] : []), '--out', stage, '--render', 'none', '--dev'],
       { cwd: root, env: { ...process.env, EXACT_APP_DIR: app.dir, ...(compiler ? { EXACT_WEB_COMPILER: compiler } : {}) }, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
     let log = '';
@@ -157,10 +158,9 @@ export function build(app, dist, keep = () => false, compiler = null, superseded
     child.stderr.on('data', (d) => { log += d; });
     // EXACT_DEV_BUILD_HOLD_MS (a test's): the build's end taken that much later, as a slow one ends.
     const hold = Number(process.env.EXACT_DEV_BUILD_HOLD_MS) || 0;
-    // Its end is its whole group's (cargo and the compilers it ran, which
-    // outlive a stopped leader for a moment, holding Cargo's lock): waited
-    // for, 5 s at most before they are killed.
+    // Wait up to 5 s for the group, since Cargo can outlive the leader and hold its lock.
     const groupGone = (then, until = Date.now() + 5000) => {
+      if (process.platform === 'win32') { clearTimeout(child.escalate); return then(); }
       try { process.kill(-child.pid, 0); } catch (e) { if (e.code === 'ESRCH') { clearTimeout(child.escalate); return then(); } }
       if (Date.now() > until) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }
       setTimeout(() => groupGone(then, until), 20);
@@ -280,18 +280,17 @@ export async function devJs({ app, dist, port, host, origins, gate, lan, allowHo
   startup.handoff(() => shutdown ??= (async () => { stopping = true; await stopCompilers(); process.exit(); })());
   const budget = /\|\s*Dev restart[^|]*\|\s*([^|\n]+)/.exec(readFileSync(resolve(root, 'rules/RULES.md'), 'utf8'))?.[1].trim() ?? '?';
   const t0 = Date.now();
-  // A first build that fails (a refusal or a compile error) serves its
-  // errors in the page and builds again at the next edit. One an app source
-  // moved during (the watchers come after it) is built again before the
-  // loop serves anything.
-  // At most three times: a build that writes one of its own inputs (a
-  // build script's generated file) is served after that, and built again
-  // once the watchers are on.
+  // A first build that fails (a refusal or a compile error) serves its errors in the page and builds again at the
+  // next edit. One an app source moved during (the watchers come after it) is built again before the loop serves
+  // anything. At most three times: a build that writes one of its own inputs (a build script's generated file) is
+  // served after that, and built again once the watchers are on.
   let built, startMoved = false;
   for (let moved = false, tries = 1; ; moved = false, tries++) {
     const begun = Date.now();
     const earlyWatch = (base, input) => watch(base, { recursive: true }, (_, name) => {
-      if (!moved && name && input(name) && movedSince(resolve(base, name), begun)) moved = true;
+      // Windows reports a build's write inside `.exact` as a folder change: only its backend-origin is an input.
+      const path = resolve(base, name === '.exact' ? '.exact/backend-origin' : name ?? '');
+      if (!moved && name && input(name) && (name !== '.exact' || existsSync(path)) && movedSince(path, begun)) moved = true;
     });
     const early = [
       earlyWatch(app.dir, name => (!skipped.test(name) && name !== 'app.contract.d.ts') || backendFile(name) || settingsFile(name)),
@@ -887,7 +886,7 @@ export async function devJs({ app, dist, port, host, origins, gate, lan, allowHo
       if (packages.has(dir) || !existsSync(dir)) continue;
       packages.add(dir);
       // TypeScript discovers sources within these trees.
-      watchers.push(watch(dir, { recursive: true }, changed(dir, /(^|\/)node_modules(\/|$)/, false)));
+      watchers.push(watch(dir, { recursive: true }, changed(dir, /(^|[\\/])node_modules([\\/]|$)/, false)));
     }
     // Group the Contract compiler's reads and install links by their parent.
     // Watching the named entries also catches replacements and missing imports.
