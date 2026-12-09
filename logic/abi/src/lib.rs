@@ -1277,6 +1277,19 @@ impl<D: DataSource> Session<D> {
     pub fn output(&self) -> &[u8] {
         &self.output
     }
+    /// Drain the source's log lines (`DataSource::take_logs`) into the output:
+    /// a count, then each line. Native hosts drain them into the runner journal;
+    /// a web page has only this export to reach them.
+    pub fn take_logs(&mut self) -> Result<(), String> {
+        let lines = self.data.take_logs();
+        let mut w = header(4);
+        w.u32(lines.len() as u32);
+        for line in &lines {
+            w.string(line);
+        }
+        self.output = finish(w)?;
+        Ok(())
+    }
     /// Dispatch one bounded byte request; no filesystem host capabilities exist.
     pub fn dispatch(&mut self, input: &[u8]) -> Result<(), String> {
         let mut r = reader(input)?;
