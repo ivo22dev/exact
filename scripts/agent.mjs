@@ -84,7 +84,7 @@ import {
   layoutArgs,
 } from './agent-inspect.mjs';
 import { guardFlags } from './help.mjs';
-import { writeSync } from 'node:fs';
+import { appendFileSync, writeSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkOp } from './agent-check.mjs';
@@ -220,16 +220,22 @@ export async function main(argv, injected = {}) {
       );
     // Each test's line as it ends, and, while one runs past HEARTBEAT_MS, where it is every HEARTBEAT_MS: a run of
     // long tests (a few hundred drags) said nothing after the server's line until the last test ended.
+    // EXACT_TEST_REPORT=<file>: one JSON line per test as it ends (its name, file, verdict, start and end, failures,
+    // notes, shots, and its journal and host output), for tools that scope a run's logs by test.
+    const record = process.env.EXACT_TEST_REPORT, began = new Map();
     const said = new Set(),
       report = (t) => {
         said.add(t);
+        if (record) appendFileSync(record, JSON.stringify({ name: t.name, index: t.index, file: flags.test, host, status: t.skipped ? 'skipped' : t.failures.length ? 'failed' : 'passed',
+          startedAt: began.get(t.index) ?? null, endedAt: Date.now(), failures: t.failures, notes: t.notes ?? [], ...(t.skipped ? { skipped: t.skipped } : {}),
+          shots: t.shots ?? [], journal: t.journal ?? null }) + '\n');
         const as = t.platform && t.platform !== testScope(host) ? ` (as ${t.platform} on ${host})` : '';
         console.log(`test "${t.name}": ${t.skipped ? `skipped on ${host} (${t.skipped})` : t.failures.length ? 'FAIL' : 'ok'}${as}`);
         for (const f of t.failures) console.error('  ' + f);
         for (const n of t.notes ?? []) console.error(`  note: ${n}`);
       };
     let at = null;
-    const atLine = (step) => { at = at?.index === step.index ? { ...at, ...step } : { ...step, since: Date.now() }; };
+    const atLine = (step) => { if (!began.has(step.index)) began.set(step.index, Date.now()); at = at?.index === step.index ? { ...at, ...step } : { ...step, since: Date.now() }; };
     const every = injected.heartbeatMs ?? HEARTBEAT_MS,
       beat = setInterval(() => {
         if (at && Date.now() - at.since >= every) console.error(heartbeat(at, Date.now()));
