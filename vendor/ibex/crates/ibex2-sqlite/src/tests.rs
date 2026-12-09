@@ -945,3 +945,104 @@ fn noop_ddl_whitespace_variants_and_nul_bytes_stay_accurate() {
     assert!(db.execute(&padded, &[]).is_err());
     assert!(db.query(&padded, &[]).is_err());
 }
+
+#[cfg(feature = "powersync")]
+#[test]
+fn powersync_core_initializes_applies_schema_queues_crud_and_handles_control() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap().join("powersync.db");
+    let provider = ConfiguredSqliteProvider { powersync: true };
+    let db = ibex2::stdlib::sqlite::Provider::open(&provider, Location { path }).unwrap();
+
+    // 1. Extension version & initialization (powersync_init requires an active transaction)
+    let ver = db.query("SELECT powersync_rs_version()", &[]).unwrap();
+    assert_eq!(ver.rows.len(), 1);
+    db.execute("BEGIN IMMEDIATE", &[]).unwrap();
+    db.query("SELECT powersync_init()", &[]).unwrap();
+    db.execute("COMMIT", &[]).unwrap();
+
+    // 2. Replace schema with todos table
+    let schema = r#"{"tables":[{"name":"todos","columns":[{"name":"description","type":"TEXT"},{"name":"completed","type":"INTEGER"},{"name":"created_at","type":"TEXT"}]}]}"#;
+    db.execute("BEGIN IMMEDIATE", &[]).unwrap();
+    db.query(
+        "SELECT powersync_replace_schema(?)",
+        &[Value::Text(schema.into())],
+    )
+    .unwrap();
+    db.execute("COMMIT", &[]).unwrap();
+
+    // 3. powersync_control('start', ...) returns instructions JSON and applies a server checkpoint
+    db.execute("BEGIN IMMEDIATE", &[]).unwrap();
+    let start = db
+        .query(
+            "SELECT powersync_control('start', ?)",
+            &[Value::Text(
+                r#"{"parameters":{},"include_defaults":true,"active_streams":[]}"#.into(),
+            )],
+        )
+        .unwrap();
+    db.execute("COMMIT", &[]).unwrap();
+    assert_eq!(start.rows.len(), 1);
+
+    let cp_line = r#"{"checkpoint":{"last_op_id":"1","buckets":[{"bucket":"1#todos|0[]","checksum":0,"count":1,"priority":3,"subscriptions":[{"default":0}]}],"streams":[{"name":"todos","is_default":true,"errors":[]}]}}"#;
+    let data_line = r#"{"data":{"bucket":"1#todos|0[]","after":"0","has_more":false,"data":[{"op_id":"1","op":"PUT","object_type":"todos","object_id":"22222222-2222-4222-8222-222222222222","checksum":0,"subkey":"k1","data":"{\"id\":\"22222222-2222-4222-8222-222222222222\",\"description\":\"Synced via core\",\"completed\":0,\"created_at\":\"2026-12-06T00:00:00Z\"}"}],"next_after":"1"}}"#;
+    let done_line = r#"{"checkpoint_complete":{"last_op_id":"1"}}"#;
+    for line in [cp_line, data_line, done_line] {
+        db.execute("BEGIN IMMEDIATE", &[]).unwrap();
+        db.query(
+            "SELECT powersync_control('line_text', ?)",
+            &[Value::Text(line.into())],
+        )
+        .unwrap();
+        db.execute("COMMIT", &[]).unwrap();
+    }
+
+    let synced = db
+        .query(
+            "SELECT id, description, completed FROM todos ORDER BY id",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(synced.rows.len(), 1);
+    assert_eq!(synced.rows[0][1], Value::Text("Synced via core".into()));
+
+    // 4. Local writes through the PowerSync view populate ps_crud and overlay live reads
+    db.execute(
+        "INSERT INTO todos (id, description, completed, created_at) VALUES (?, ?, ?, ?)",
+        &[
+            Value::Text("11111111-1111-4111-8111-111111111111".into()),
+            Value::Text("First core todo".into()),
+            Value::Integer(0),
+            Value::Text("2026-12-06T00:00:00Z".into()),
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE todos SET completed = 1 WHERE id = ?",
+        &[Value::Text("11111111-1111-4111-8111-111111111111".into())],
+    )
+    .unwrap();
+    let crud = db
+        .query("SELECT id, data FROM ps_crud ORDER BY id", &[])
+        .unwrap();
+    assert_eq!(crud.rows.len(), 2);
+    let todos = db
+        .query("SELECT description, completed FROM todos ORDER BY id", &[])
+        .unwrap();
+    assert_eq!(
+        todos.rows,
+        vec![
+            vec![Value::Text("First core todo".into()), Value::Integer(1)],
+            vec![Value::Text("Synced via core".into()), Value::Integer(0)],
+        ]
+    );
+
+    // 6. Disallowed operations (load_extension, ATTACH, non-powersync vtab) remain denied
+    assert!(db.query("SELECT load_extension('evil')", &[]).is_err());
+    assert!(db
+        .execute("ATTACH DATABASE ':memory:' AS other", &[])
+        .is_err());
+    assert!(db
+        .execute("CREATE VIRTUAL TABLE evil USING fts5(content)", &[])
+        .is_err());
+}
