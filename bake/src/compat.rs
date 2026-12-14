@@ -876,6 +876,30 @@ fn compatibility_with_trust_host(
     if let Some(variant) = manifest.json.get("variant") {
         inputs["variant"] = variant.clone();
     }
+    // Opt-in statically linked SQLite extensions (`app.json` -> `sqlite.extensions`);
+    // absent otherwise so no other app's compatibility id moves.
+    if let Some(extensions) = manifest
+        .json
+        .pointer("/sqlite/extensions")
+        .and_then(Value::as_array)
+    {
+        let mut names: Vec<String> = Vec::new();
+        for entry in extensions {
+            let Some(name) = entry.as_str() else {
+                return Err("app.json sqlite.extensions entries must be strings".into());
+            };
+            if name != "powersync" {
+                return Err(format!("app.json sqlite.extensions: unknown extension {name:?} (supported: \"powersync\")"));
+            }
+            if !names.iter().any(|existing| existing == name) {
+                names.push(name.to_owned());
+            }
+        }
+        names.sort();
+        if !names.is_empty() {
+            inputs["sqliteExtensions"] = json!(names);
+        }
+    }
     if matches!(platform, "macos" | "ios") {
         // tvOS and watchOS bake as iOS but package no share extension (LLP 1133.024 D4).
         if let Some(target) = share_target {
