@@ -14,6 +14,7 @@ export function parseDevLaunchFlags(argv) {
     ios: argv.includes('--ios'),
     mac: argv.includes('--mac'),
     android: argv.includes('--android'),
+    ...(argv.includes('--windows') ? { windows: true } : {}),
     open: argv.includes('--open'),
     sim: value('--sim'),
     phone: value('--phone'),
@@ -78,6 +79,11 @@ export function platformLaunchCommand(platform, { app, root, url, simUdid = null
       ? { command: process.execPath, args: [resolve(app.dir, 'exact.mjs'), 'mac', ...extra], cwd: app.dir }
       : { command: process.execPath, args: [resolve(root, 'host/apple/build.mjs'), app.crate('apple'), ...extra], cwd: root };
   }
+  if (platform === 'windows') {
+    return ownExact
+      ? { command: process.execPath, args: [resolve(app.dir, 'exact.mjs'), 'windows', '--run'], cwd: app.dir }
+      : { command: process.execPath, args: [resolve(root, 'host/windows/build.mjs'), app.name, '--run'], cwd: root };
+  }
   if (platform === 'android') {
     // As on Apple, the APK follows the loop (agent-android.mjs reverses its loopback port onto the device).
     const extra = ['--run', '--url', url];
@@ -92,6 +98,7 @@ export function keybarText({ wasm = false, platform = process.platform } = {}) {
   const parts = [
     ...(platform === 'darwin' ? ['i iOS', 'I pick sim', 'm macOS'] : []),
     'a Android',
+    ...(platform === 'win32' ? ['W Windows'] : []),
     'w web',
     'r reload',
     ...(wasm ? ['t TS', 'f fresh'] : []),
@@ -130,7 +137,7 @@ export function attachDevControls({
   let paused = false;
   let rawEnabled = false;
   let activeChild = null;
-  let macChild = null;
+  let desktopChild = null;
   let logStream = null;
   let lastSimulator = null; // { udid, name, pid }
   let detachLine = null;
@@ -170,11 +177,17 @@ export function attachDevControls({
       log(`${kind}: requires macOS`);
       return;
     }
-    if (kind === 'mac' && macChild && macChild.exitCode === null && macChild.signalCode === null) {
-      log('macOS: app is already running (quit it to relaunch)');
+    if (kind === 'windows' && platform !== 'win32') {
+      log('windows: requires Windows');
       return;
     }
-    if (kind !== 'mac' && !launchGate.tryAcquire(kind)) {
+    // Desktop launchers wait for the app to quit. Keep the mobile launch gate free.
+    const desktop = kind === 'mac' || kind === 'windows';
+    if (desktop && desktopChild && desktopChild.exitCode === null && desktopChild.signalCode === null) {
+      log(`${kind === 'mac' ? 'macOS' : 'Windows'}: app is already running (quit it to relaunch)`);
+      return;
+    }
+    if (!desktop && !launchGate.tryAcquire(kind)) {
       log(`${kind}: wait for the active ${launchGate.active} launch to finish`);
       return;
     }
@@ -207,19 +220,20 @@ export function attachDevControls({
         if (!sim) { log('ios: cancelled'); return; }
         log(`ios: launching ${app.displayName ?? app.name} on ${sim.name} (${url})`);
       } else {
-        log(`${kind}: launching ${app.displayName ?? app.name}${kind === 'mac' ? ` (${url})` : ''}`);
+        log(`${kind}: launching ${app.displayName ?? app.name}${desktop ? ` (${url})` : ''}`);
       }
       const spec = platformLaunchCommand(kind, { app, root, url: launchUrl, simUdid: sim?.udid ?? null, phone });
       // The launch builds as `exact mac --run` would, into the app's usual folders, where
       // the loop's producers read native receipts (dev-watch.mjs readDevBuilds), not into
       // the loop's private web output.
       const { EXACT_BAKE_OUTPUT, EXACT_WEB_DIST, ...launchEnv } = env;
+      if (kind === 'windows') launchEnv.EXACT_DEV_PLAN = launchUrl;
       const child = spawnTool(spec.command, spec.args, childTreeOptions({
         cwd: spec.cwd,
         env: { ...launchEnv, EXACT_APP_DIR: app.dir, EXACT_NON_INTERACTIVE: '1' },
         stdio: kind === 'ios' ? ['ignore', 'pipe', 'inherit'] : ['ignore', 'inherit', 'inherit'],
       }));
-      if (kind === 'mac') macChild = child; else activeChild = child;
+      if (desktop) desktopChild = child; else activeChild = child;
       let launchedPid = null;
       if (kind === 'ios') {
         child.stdout?.on('data', (chunk) => {
@@ -231,7 +245,7 @@ export function attachDevControls({
       await new Promise((done) => {
         child.once('error', (error) => { log(`${kind}: could not start (${error.message})`); done(); });
         child.once('exit', (code) => {
-          if (kind === 'mac') { if (macChild === child) macChild = null; }
+          if (desktop) { if (desktopChild === child) desktopChild = null; }
           else if (activeChild === child) activeChild = null;
           if (kind === 'ios' && code === 0 && sim) {
             const wasStreaming = Boolean(logStream);
@@ -246,7 +260,7 @@ export function attachDevControls({
     } catch (error) {
       log(`${kind}: ${error.message}`);
     } finally {
-      if (kind !== 'mac') launchGate.release(kind);
+      if (!desktop) launchGate.release(kind);
     }
   };
 
@@ -261,6 +275,7 @@ export function attachDevControls({
     if (key === 'I') { void runPlatform('ios', { forcePick: true }); return; }
     if (key === 'm') { void runPlatform('mac'); return; }
     if (key === 'a') { void runPlatform('android'); return; }
+    if (key === 'W') { void runPlatform('windows'); return; }
     if (key === 'w') { log(`web: opening ${url}`); openBrowser(url); return; }
     if (key === 'r') { log('reload: rebuilding…'); onReload(); return; }
     if (wasm && key === 't') { onTypescript(); return; }
@@ -292,6 +307,7 @@ export function attachDevControls({
   if (flags.open) { log(`web: opening ${url}`); openBrowser(url); }
   if (flags.ios) void runPlatform('ios');
   if (flags.mac) void runPlatform('mac');
+  if (flags.windows) void runPlatform('windows');
   if (flags.android) void runPlatform('android');
 
   return {
@@ -306,10 +322,10 @@ export function attachDevControls({
       stopLogs();
       await Promise.all([
         activeChild ? stopBuildTree(activeChild) : null,
-        macChild ? stopBuildTree(macChild) : null,
+        desktopChild ? stopBuildTree(desktopChild) : null,
       ]);
       activeChild = null;
-      macChild = null;
+      desktopChild = null;
     },
   };
 }
