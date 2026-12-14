@@ -84,6 +84,7 @@ import {
   layoutArgs,
 } from './agent-inspect.mjs';
 import { guardFlags } from './help.mjs';
+import { appendFileSync } from 'node:fs';
 import { writeFd, writeFdSync } from './paths.mjs';
 import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -311,12 +312,15 @@ export async function main(argv, injected = {}) {
         const runFile = async (file, fileIndex, live) => {
           const cached = precompiled.get(file);
           if (cached?.error) throw cached.error;
-          const said = new Set();
+          const said = new Set(), began = new Map(), record = process.env.EXACT_TEST_REPORT;
           const r = await (injected.runTests ?? runTests)({
             ...(cached?.authored ? { authored: cached.authored } : {}),
             onMissingCompiler: error => { throw error; },
-            atLine: (step) => recordLine(fileIndex, step),
+            atLine: (step) => { if (record && !began.has(step.index)) began.set(step.index, Date.now()); recordLine(fileIndex, step); },
             atResult: (t) => {
+              if (record) appendFileSync(record, JSON.stringify({ name: t.name, index: t.index, file, host, status: t.skipped ? 'skipped' : t.failures.length ? 'failed' : 'passed',
+                startedAt: began.get(t.index) ?? null, endedAt: Date.now(), failures: t.failures, notes: t.notes ?? [], ...(t.skipped ? { skipped: t.skipped } : {}),
+                shots: t.shots ?? [], journal: t.journal ?? null }) + '\n');
               clearLine(fileIndex, t);
               if (live && !flags.json) { said.add(t); report(t); }
             },

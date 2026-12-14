@@ -737,7 +737,7 @@ export async function runTests({ host, browser, file, authored: precompiled, pla
   const activePool = usePool ? (webPool ?? ownedPool) : null;
   const ownedPlanCache = host === 'web' && !elsewhere && plan && !activePool && !planCache ? createPlanBuildCache() : null;
   const activePlanCache = !activePool ? (planCache ?? ownedPlanCache) : null;
-  const cacheEligible = canCacheWebTestRun({ host, noCache, elsewhere, env: launched, atStep, atEnd, replayShots, replayLaunch, running, hasSharedServer, server, sharedCount: shared.length, reseeded, epoch, selected });
+  const cacheEligible = !process.env.EXACT_TEST_REPORT && canCacheWebTestRun({ host, noCache, elsewhere, env: launched, atStep, atEnd, replayShots, replayLaunch, running, hasSharedServer, server, sharedCount: shared.length, reseeded, epoch, selected });
   const resultCache = cacheEligible
     ? await (testCache ?? createWebTestCache()).prepareRun({ selected, dist: webDist, explicitWebDist, plan, browserName, env, launched, url, size, scale, seed, locale, formatLocale, timeZone, epoch, platform, failFetch, storage, fixedPort, chrome: bars, touch, ax: launchAx, granted, properties })
     : null;
@@ -749,7 +749,7 @@ export async function runTests({ host, browser, file, authored: precompiled, pla
     if (unrun) return unrun;
     const failures = [], expectedRefusals = [], index = n;
     const refusalCursors = new Map(), stepLogCursors = new Map(), personaJars = new Map();
-    let end = null;
+    let end = null, journal = null;
     // The app's server is the auth fixture: a sign-in held for its origin shows its whole URL, for `authorize` (LLP 1146 D4).
     const fixture = server ? { EXACT_AUTH_FIXTURE: new URL(server).origin } : {};
     const store = base || host !== 'web' ? `${storage}${tag}.t${n}` : storage, fresh = { ...(env ?? {}), ...fixture, EXACT_AGENT_STORAGE_FRESH: '1' };
@@ -1416,6 +1416,9 @@ export async function runTests({ host, browser, file, authored: precompiled, pla
         const said = (logs?.host ?? []).filter((l) => /^console\.\w+: /.test(l));
         if (said.length) notes.push(`the data module logged${said.length > 8 ? ` (the last 8 of ${said.length})` : ''}: ${said.slice(-8).join(' | ')}`);
       } catch { /* advice only */ }
+      // EXACT_TEST_REPORT: the whole journal and host output of the test (agent.mjs writes it per test). Read last,
+      // so the note above saw its own lines.
+      if (process.env.EXACT_TEST_REPORT && closedAt == null) journal = await Promise.race([s.logs({ all: true }).then(({ lines, host }) => ({ lines, host }), () => null), new Promise((done) => setTimeout(() => done(null), 3000))]);
     } finally {
       touchedExternal = Boolean(s?.carrier?.externalNetwork);
       if (!sessionClosed) {
@@ -1431,6 +1434,7 @@ export async function runTests({ host, browser, file, authored: precompiled, pla
     else if (!base && !end?.keep) cleanRemoteStore({ host, appId: id, store, env: launched, udid: s.carrier?.udid, serial: s.carrier?.serial, apk });
     const result = { name: t.name, index: n, ...(facts.platform ? { platform: facts.platform } : {}), failures, notes, ...(shots.length ? { shots } : {}), ...(end ? { end } : {}), ...(end?.keep ? { store } : {}) };
     if (cacheSlot?.cacheable) resultCache.record(cacheSlot, result, { propertyChecks: testPropertyChecks, externalNetwork: touchedExternal });
+    if (journal) result.journal = journal;
     return result;
   };
   try {
