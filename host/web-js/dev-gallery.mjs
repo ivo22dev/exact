@@ -134,6 +134,7 @@ function previewLoop({ app, root, appDist, base, label, cache, frame, inputs, qu
       c.stdout?.on('data', (d) => { output += d; });
       c.stderr?.on('data', (d) => { output += d; });
       const gone = (code, until = Date.now() + 5000) => {
+        if (process.platform === 'win32') { forget(); return done({ code, output }); }
         try { process.kill(-c.pid, 0); } catch (e) { if (e.code === 'ESRCH') { forget(); return done({ code, output }); } }
         if (Date.now() > until) { try { process.kill(-c.pid, 'SIGKILL'); } catch { /* gone */ } }
         setTimeout(() => gone(code, until), 20);

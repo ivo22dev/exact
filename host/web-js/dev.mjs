@@ -55,9 +55,12 @@ const CHECKPOINT_BYTES = 16 * 1024 * 1024, CHECKPOINTS = 8;
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 // (What a build in `dist` keeps beside it, `dist.gen` and the rest, is no source: beside.mjs.)
-const skipped = new RegExp(String.raw`(^|\/)(target|dist|${besidePattern()}|node_modules|conformance)(\/|$)|(^|\/)\.|\.md$`);
+const skipped = new RegExp(String.raw`(^|[\\/])(target|dist|${besidePattern()}|dist-windows|node_modules|conformance)([\\/]|$)|(^|[\\/])\.|\.md$`);
 // Input rules and manifest paths use `/`, while fs.watch reports native separators.
-const watch = (path, options, notify) => fsWatch(path, options, (event, name) => notify(event, name == null ? name : name.replaceAll(sep, '/')));
+// A path through a symlink (a pnpm workspace package in node_modules) is watched at its real
+// directory: Bun's recursive watcher on Windows refuses the link with ENOENT. Names stay relative.
+const watchedPath = (path) => { try { return realpathSync(path); } catch { return path; } };
+const watch = (path, options, notify) => fsWatch(watchedPath(path), options, (event, name) => notify(event, name == null ? name : name.replaceAll(sep, '/')));
 const backendFile = (name) => /^\.exact(?:\/backend-origin)?$/.test(name);
 /** The files beside app.json a setting is read from (`import.meta.env`, LLP 1153 D4): inputs, though dot files. */
 const settingsFile = (name) => /^\.env(?:\.local)?$/.test(name);
@@ -169,6 +172,7 @@ export function build(app, dist, keep = () => false, compiler = null, superseded
     const buildEnv = { ...process.env, EXACT_APP_DIR: app.dir, ...(compiler ? { EXACT_WEB_COMPILER: compiler } : {}) };
     const hold = Number(process.env.EXACT_DEV_BUILD_HOLD_MS) || 0;
     const groupGone = (then, until = Date.now() + 5000) => {
+      if (process.platform === 'win32') { clearTimeout(child.escalate); return then(); }
       try { process.kill(-child.pid, 0); } catch (e) { if (e.code === 'ESRCH') { clearTimeout(child.escalate); return then(); } }
       if (Date.now() > until) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }
       setTimeout(() => groupGone(then, until), 20);
@@ -302,17 +306,19 @@ export async function devJs({ app, dist, port, host, origins, gate, lan, allowHo
   startup.handoff(() => shutdown ??= (async () => { stopping = true; await stopCompilers(); process.exit(); })());
   const budget = /\|\s*Dev restart[^|]*\|\s*([^|\n]+)/.exec(readFileSync(resolve(root, 'rules/RULES.md'), 'utf8'))?.[1].trim() ?? '?';
   const t0 = Date.now();
-  // A first build that fails (a refusal or a compile error) serves its
-  // errors in the page and builds again at the next edit. One an app source
-  // moved during (the watchers come after it) is built again before the
-  // loop serves anything.
-  // At most three times: a build that writes one of its own inputs (a
-  // build script's generated file) is served after that, and built again
-  // once the watchers are on.
+  // A first build that fails (a refusal or a compile error) serves its errors in the page and builds again at the
+  // next edit. One an app source moved during (the watchers come after it) is built again before the loop serves
+  // anything. At most three times: a build that writes one of its own inputs (a build script's generated file) is
+  // served after that, and built again once the watchers are on.
   let built, startMoved = false;
   for (let moved = false, tries = 1; ; moved = false, tries++) {
     const begun = Date.now();
     const earlyWatch = (base, input) => watch(base, { recursive: true }, (_, name) => {
+      // Windows may report a generated file write as a change to the whole folder.
+      if (name === '.exact') {
+        name = '.exact/backend-origin';
+        if (!existsSync(resolve(base, name))) return;
+      }
       if (!moved && earlyEventMoved(base, name, begun, { input, skipped, movedSince, findMovedInput })) moved = true;
     });
     const early = [
@@ -906,7 +912,7 @@ export async function devJs({ app, dist, port, host, origins, gate, lan, allowHo
       if (packages.has(dir) || !existsSync(dir)) continue;
       packages.add(dir);
       // TypeScript discovers sources within these trees.
-      watchers.push(watch(dir, { recursive: true }, changed(dir, /(^|\/)node_modules(\/|$)/, false)));
+      watchers.push(watch(dir, { recursive: true }, changed(dir, /(^|[\\/])node_modules([\\/]|$)/, false)));
     }
     // Group the Contract compiler's reads and install links by their parent.
     // Watching the named entries also catches replacements and missing imports.
