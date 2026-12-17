@@ -211,6 +211,9 @@ impl Modules {
         if let Some(entry_rel) = app_web_entry(app) {
             if !app_tags.is_empty() || manifest.get("modules").is_some() {
                 bundle_app_web_dir(app, assets)?;
+                if manifest["web_source_worker"] == "exact-powersync.mjs" {
+                    bundle_powersync(manifest, sdk_root, assets)?;
+                }
                 loaders.insert("app".to_owned(), format!("exact-app-modules/{entry_rel}"));
                 for tag in &app_tags {
                     views.insert(tag.clone(), ("app".to_owned(), tag.clone()));
@@ -532,6 +535,54 @@ fn app_web_entry(app: &Path) -> Option<&'static str> {
     ["index.mjs", "index.js"]
         .into_iter()
         .find(|name| dir.join(name).is_file())
+}
+
+// Reserved SDK module; keep these bytes out of apps that did not opt in.
+fn bundle_powersync(
+    manifest: &Value,
+    root: &Path,
+    assets: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    let app = manifest["app"]["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("PowerSync needs app.id")?;
+    let grants: Vec<_> = grant_lines(manifest)
+        .filter(|g| g.starts_with("sqlite.open app:/data/"))
+        .collect();
+    if grants.is_empty() {
+        return Err("PowerSync needs a sqlite.open app:/data/<file> grant".into());
+    }
+    let mut add = |path: &str, bytes: Vec<u8>| {
+        let key = format!("exact-app-modules/{path}");
+        if assets.contains_key(&key) {
+            return Err(format!("Reserved PowerSync asset: {key}"));
+        }
+        assets.insert(key, bytes);
+        Ok(())
+    };
+    for name in [
+        "storage-worker.js",
+        "storage-fs.js",
+        "storage-sqlite.js",
+        "storage-environment.js",
+        "grant-admission.js",
+        "sqlite3.mjs",
+        "sqlite3.wasm",
+    ] {
+        let bytes = std::fs::read(root.join("web/powersync").join(name))
+            .map_err(|e| format!("PowerSync {name}: {e}"))?;
+        add(&format!("exact-sqlite/{name}"), bytes)?;
+    }
+    let args = serde_json::json!([app, grants]);
+    add(
+        "exact-powersync.mjs",
+        format!(
+            "import {{install}} from './exact-sqlite/storage-worker.js';\ninstall(...{args});\n"
+        )
+        .into_bytes(),
+    )?;
+    add("exact-storage.mjs", format!("import {{createSqlite}} from './exact-sqlite/storage-sqlite.js';\nexport const sqlite = createSqlite(...{args});\n").into_bytes())
 }
 
 fn bundle_app_web_dir(app: &Path, assets: &mut BTreeMap<String, Vec<u8>>) -> Result<(), String> {

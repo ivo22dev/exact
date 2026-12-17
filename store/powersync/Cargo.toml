@@ -1,0 +1,11 @@
+[package]
+name = "exact-powersync"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+rusqlite = { version = "0.41.1", features = ["bundled", "hooks", "limits", "extra_check"] }
+powersync_core = { version = "=0.5.4", features = ["static"] }
