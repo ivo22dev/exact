@@ -60,7 +60,7 @@ impl TerminalGuard {
         }
         #[cfg(not(unix))]
         {
-            false
+            cfg!(windows) && interactive_tty()
         }
     }
 
@@ -127,4 +127,24 @@ pub fn interactive_tty() -> bool {
         && std::io::stdout().is_terminal()
         && std::env::var_os("CI").is_none()
         && std::env::var_os("EXACT_NON_INTERACTIVE").is_none()
+}
+
+pub(super) fn read_key(input: &mut std::io::Stdin, byte: &mut [u8; 1]) -> std::io::Result<usize> {
+    #[cfg(windows)]
+    {
+        let _ = input;
+        unsafe extern "C" {
+            fn _kbhit() -> i32;
+            fn _getch() -> i32;
+        }
+        // Console-only path. No pointers cross the CRT boundary.
+        if unsafe { _kbhit() } == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            return Ok(0);
+        }
+        byte[0] = unsafe { _getch() } as u8;
+        Ok(1)
+    }
+    #[cfg(not(windows))]
+    std::io::Read::read(input, byte)
 }

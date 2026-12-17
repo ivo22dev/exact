@@ -2039,13 +2039,14 @@ summary = "Serve the app locally with live reload and interactive platform launc
 description = """
 Watches the app in the current directory and rebuilds with live reload. For
 web or iOS, serves its development web build on loopback HTTP and offers
-single-key TTY shortcuts (w web, i iOS Simulator, Shift+I pick simulator,
+single-key TTY shortcuts (w web, a Android picker, i iOS Simulator, Shift+I pick simulator,
 m macOS, r rebuild, l logs, q quit). For `macos`, stamps and launches the
 native macOS dev host without starting the web server unless `w` is pressed.
+Windows (W) rebuilds the Contract plan and restarts the preview on edits.
 Linux opens a native window and restarts it after a valid edit. Saved
 data uses a separate dev directory. Pass `--once` to build and return."""
 handler = "crate::ops::dev::run"
-hosts = ["web", "ios", "macos", "linux"]
+hosts = ["web", "ios", "macos", "linux", "windows"]
 host_optional = true
 flags = [
   { name = "pick", help = "Open an interactive iOS Simulator picker before launching iOS." },
@@ -2067,7 +2068,7 @@ output = '''
   "required": ["url", "host", "rebuilds", "simulator", "interactive"],
   "properties": {
     "url": { "type": ["string", "null"], "description": "Loopback URL served by `exact dev`, or null under `--once`." },
-    "host": { "enum": ["web", "ios", "macos", "linux", null], "description": "Requested immediate launch host, or null." },
+    "host": { "enum": ["web", "ios", "macos", "linux", "windows", null], "description": "Requested immediate launch host, or null." },
     "product_path": { "type": ["string", "null"], "description": "Movable Linux executable under --once." },
     "rebuilds": { "type": "integer", "minimum": 0, "description": "Number of builds completed." },
     "simulator": {

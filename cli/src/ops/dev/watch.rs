@@ -35,7 +35,7 @@ pub struct InputWatch {
 impl Snapshot {
     fn capture<'a>(root: &Path, imports: impl Iterator<Item = &'a PathBuf>) -> Self {
         let mut files = BTreeMap::new();
-        walk(root, &mut files);
+        walk(root, &mut files, &mut BTreeSet::new());
         Self {
             files,
             imports: imports.map(|path| (path.clone(), probe(path))).collect(),
@@ -137,7 +137,12 @@ fn probe(path: &Path) -> Option<Stamp> {
     Some(stamp(path, fs::metadata(path).ok()?, true))
 }
 
-fn walk(dir: &Path, entries: &mut BTreeMap<PathBuf, Stamp>) {
+fn walk(dir: &Path, entries: &mut BTreeMap<PathBuf, Stamp>, seen: &mut BTreeSet<PathBuf>) {
+    let Ok(real) = dir.canonicalize() else { return };
+    if !seen.insert(real.clone()) {
+        return;
+    }
+    let dir = real.as_path();
     let Ok(read) = fs::read_dir(dir) else { return };
     for entry in read.flatten() {
         let path = entry.path();
@@ -151,7 +156,7 @@ fn walk(dir: &Path, entries: &mut BTreeMap<PathBuf, Stamp>) {
             continue;
         };
         if meta.is_dir() {
-            walk(&path, entries);
+            walk(&path, entries, seen);
         } else if meta.is_file() {
             let value = stamp(&path, meta, false);
             entries.insert(path, value);

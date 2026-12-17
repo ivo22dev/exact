@@ -4,6 +4,7 @@
 mod server;
 mod terminal;
 pub(super) mod watch;
+mod windows;
 
 use exact_apple_tool::{
     build::resident::{Publication, Resident},
@@ -15,7 +16,7 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
     fs,
-    io::{self, BufRead, Read, Write},
+    io::{self, BufRead, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -61,7 +62,7 @@ pub fn run(request: &Request) -> Outcome {
         && (once
             || json_flag
             || no_interactive
-            || matches!(host, Some("web") | Some("macos"))
+            || matches!(host, Some("web" | "macos" | "windows"))
             || !can_tty)
     {
         let reason = match host {
@@ -74,6 +75,18 @@ pub fn run(request: &Request) -> Outcome {
         return Outcome::refused(vec![refused(reason, Some("--sim <udid|name>"))]);
     }
 
+    let mut windows = windows::Preview::default();
+    if host == Some("windows") {
+        if let Err(error) = windows.build(&app, !once) {
+            return Outcome::refused(vec![refused(error, None)]);
+        }
+        if once {
+            return Outcome::new(
+                json!({"url":null,"host":host,"rebuilds":1,"simulator":null,"interactive":false}),
+                "Windows plan built".to_owned(),
+            );
+        }
+    }
     if once {
         return run_once(&app, host, sim_arg.as_deref());
     }
@@ -87,7 +100,7 @@ pub fn run(request: &Request) -> Outcome {
 
     // `exact dev macos` runs strictly native without starting `DevServer` or invoking
     // `exact-static-web` unless the user explicitly presses `w` (`LLP 1258.002` D1).
-    let mut server: Option<DevServer> = if host == Some("macos") {
+    let mut server: Option<DevServer> = if matches!(host, Some("macos" | "windows")) {
         None
     } else {
         let mut s = match DevServer::bind(app.clone(), port) {
@@ -153,12 +166,42 @@ pub fn run(request: &Request) -> Outcome {
     loop {
         let mut manual = false;
         if interactive {
-            match stdin.read(&mut byte) {
+            match terminal::read_key(&mut stdin, &mut byte) {
                 Ok(0) => {
                     // Timeout from `stty min 0 time 1`; not EOF.
                 }
                 Ok(_) => match byte[0] {
                     b'q' | 0x03 => break,
+                    b'a' => {
+                        let launch = || -> Result<(), String> {
+                            let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+                                .join("../scripts/android-dev.mjs");
+                            let status = Command::new("bun")
+                                .arg(script)
+                                .current_dir(&app)
+                                .env(
+                                    "EXACT_CLI",
+                                    std::env::current_exe().map_err(|e| e.to_string())?,
+                                )
+                                .status()
+                                .map_err(|e| e.to_string())?;
+                            if status.success() {
+                                Ok(())
+                            } else {
+                                Err(status.to_string())
+                            }
+                        };
+                        if let Some(guard) = term.as_mut() {
+                            if let Err(err) = guard.suspend(launch) {
+                                eprintln!("exact dev (Android): {err}");
+                            }
+                        }
+                    }
+                    b'W' => {
+                        if let Err(e) = windows.build(&app, true) {
+                            eprintln!("exact dev (Windows): {e}");
+                        }
+                    }
                     b'w' => {
                         if server.is_none() {
                             match DevServer::bind(app.clone(), port) {
@@ -210,12 +253,20 @@ pub fn run(request: &Request) -> Outcome {
             thread::sleep(Duration::from_millis(200));
         }
 
+        if windows.closed() && host == Some("windows") {
+            break;
+        }
         if manual || last_poll.elapsed() >= Duration::from_millis(300) {
             last_poll = Instant::now();
             inputs.rebuild(manual, |inputs| {
                 eprintln!("exact dev: rebuilding...");
                 if let Some(s) = server.as_mut() {
                     report_build(inputs, s.rebuild());
+                }
+                if windows.active() {
+                    if let Err(e) = windows.build(&app, true) {
+                        eprintln!("exact dev (Windows): {e}");
+                    }
                 }
                 if ios.is_active() {
                     if let Err(err) = ios.reload() {
@@ -244,7 +295,7 @@ pub fn run(request: &Request) -> Outcome {
             s.shutdown();
             (json!(u.clone()), r, format!(" ({u})"))
         }
-        None => (Value::Null, macos.rebuilds(), String::new()),
+        None => (Value::Null, macos.rebuilds() + windows.count, String::new()),
     };
 
     let result = json!({
@@ -871,7 +922,7 @@ fn report_build(inputs: &mut InputWatch, outcome: server::BuildOutcome) {
 }
 
 fn print_keybar() {
-    eprintln!("keys: w web · i iOS · I pick sim · m macOS · r reload · l logs · ? keys · q quit");
+    eprintln!("keys: w web · W Windows · a Android · i iOS · I pick sim · m macOS · r reload · l logs · ? keys · q quit");
 }
 
 fn simulator_json(sim: &HumanSimulator) -> Value {
