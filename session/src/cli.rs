@@ -147,7 +147,25 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
         Ok((result, inputs, client.checkpoint()))
     };
     let carrier = crate::built_carrier();
+    let mut report = match std::env::var_os("EXACT_TEST_REPORT").filter(|s| !s.is_empty()) {
+        Some(path) => match std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(request.cwd.join(path))
+        {
+            Ok(file) => Some(file),
+            Err(e) => return refused(format!("opening EXACT_TEST_REPORT: {e}")),
+        },
+        None => None,
+    };
+    let millis = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
+    };
     for test in tests {
+        let started = millis();
         let result =
             crate::test_driver::run_case(&app, carrier.clone(), &test, mode, Some(&suite), read);
         let (mut result, inputs, checkpoint, said) = match result {
@@ -184,6 +202,20 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
         });
         if !said.is_empty() {
             row["closed"] = json!(said);
+        }
+        if let Some(out) = &mut report {
+            use std::io::Write;
+            let entry = json!({
+                "file": file, "index": rows.len(), "name": test.name,
+                "host": request.host.unwrap_or("engine"),
+                "status": if result.failures.is_empty() { "passed" } else { "failed" },
+                "startedAt": started, "endedAt": millis(), "failures": result.failures,
+                "notes": said, "shots": [], "journal": { "lines": inputs, "host": said },
+                "checkpoint": checkpoint,
+            });
+            if let Err(e) = out.write_all(format!("{entry}\n").as_bytes()) {
+                return refused(format!("writing EXACT_TEST_REPORT: {e}"));
+            }
         }
         rows.push(row);
     }
