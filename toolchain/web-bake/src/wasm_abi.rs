@@ -37,3 +37,13 @@ pub unsafe extern "C" fn answer(data: u32, ptr: u32, len: u32) -> u64 {
             .to_bytes(),
     )
 }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn take_logs(data: u32) -> u64 {
+    let data = unsafe { &mut *(data as *mut SourceData) };
+    let lines = data.take_logs();
+    if lines.is_empty() {
+        return 0;
+    }
+    give(lines.join("\n").into_bytes())
+}

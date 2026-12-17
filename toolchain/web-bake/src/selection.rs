@@ -447,6 +447,7 @@ fn project(
     }
     let mut methods = implementation.items.into_iter();
     let mut query = None;
+    let mut logs = None;
     for method in &mut methods {
         let ImplItem::Fn(method) = method else {
             return Err(dispatch(
@@ -456,6 +457,7 @@ fn project(
         };
         match method.sig.ident.to_string().as_str() {
             "query" if query.is_none() => query = Some(method),
+            "take_logs" if logs.is_none() && method.attrs.iter().all(|a| a.path().is_ident("doc")) => logs = Some(method),
             "app_id" | "canvas_surfaces" | "draw_2d" => {}
             other => return Err(dispatch(source, &format!(
                 "{other} is outside value-only dispatch and can take a store snapshot or return host requests"
@@ -517,6 +519,11 @@ fn project(
         return Err(dispatch(source, "Expected one query fallback"));
     }
     let attrs = file.attrs;
+    let logs = logs.unwrap_or_else(|| {
+        syn::parse_quote! {
+            fn take_logs(&mut self) -> Vec<String> { Vec::new() }
+        }
+    });
     let items = file.items;
     Ok(quote! {
         #(#attrs)*
@@ -529,9 +536,10 @@ fn project(
             UnknownSource(String),
         }
         #(#items)*
-        impl #ty { #query }
+        impl #ty { #query #logs }
         pub(super) struct SourceData(#ty);
         impl SourceData {
+            pub(super) fn take_logs(&mut self) -> Vec<String> { self.0.take_logs() }
             pub(super) fn query(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
                 self.0.query(name, args).map_err(|error| format!("{error:?}"))
             }

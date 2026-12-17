@@ -119,6 +119,7 @@ struct Instance {
     alloc: TypedFunc<u32, u32>,
     free: TypedFunc<(u32, u32), ()>,
     answer: TypedFunc<(u32, u32, u32), u64>,
+    logs: Option<TypedFunc<u32, u64>>,
     data: u32,
 }
 
@@ -164,7 +165,9 @@ impl Instance {
             .get_typed_func::<(), u32>(&store, "open")
             .map_err(execution)?;
         let data = open.call(&mut store, ()).map_err(execution)?;
+        let logs = instance.get_typed_func(&store, "take_logs").ok();
         Ok(Self {
+            logs,
             store,
             memory,
             alloc,
@@ -204,6 +207,32 @@ impl Instance {
             .call(&mut self.store, (start as u32, size as u32))
             .map_err(execution)?;
         Ok(bytes)
+    }
+
+    // Emit only from fresh evaluation, never from the history checks.
+    fn drain_logs(&mut self, source: &str) -> Result<(), Refusal> {
+        let Some(logs) = &self.logs else {
+            return Ok(());
+        };
+        let span = logs.call(&mut self.store, self.data).map_err(execution)?;
+        if span == 0 {
+            return Ok(());
+        }
+        let (ptr, len) = (span as u32, (span >> 32) as u32);
+        if len > 65536 {
+            return Err(reply("Rust log exceeds 64 KiB"));
+        }
+        let mut bytes = vec![0; len as usize];
+        self.memory
+            .read(&self.store, ptr as usize, &mut bytes)
+            .map_err(execution)?;
+        self.free
+            .call(&mut self.store, (ptr, len))
+            .map_err(execution)?;
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            eprintln!("[exact web {source}] {}", line.escape_debug());
+        }
+        Ok(())
     }
 
     fn replay(&mut self, request: &[u8], fresh: &[u8], source: &str) -> Result<(), Refusal> {
@@ -251,6 +280,7 @@ impl Batch<'_> {
             .ok_or_else(|| reply("expected a source name"))?;
         let mut fresh = self.open().map_err(|err| err.at(source))?;
         let answer = fresh.evaluate(input).map_err(|err| err.at(source))?;
+        fresh.drain_logs(source)?;
         if let Some(mut previous) = self.last.take() {
             previous.replay(input, &answer, source)?;
             if let Some(first) = self.first.take() {
